@@ -13,6 +13,9 @@
  * database currently returns, so a fabricated number is immediately visible.
  */
 
+// Must come first: switches to a supported runtime before supabase-js loads.
+import '../src/require-node-22.js';
+
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';

@@ -12,6 +12,9 @@
  * run updates the same rows rather than duplicating them.
  */
 
+// Must come first: switches to a supported runtime before supabase-js loads.
+import '../src/require-node-22.js';
+
 import { ConfigError } from '../src/config.js';
 import { fetchOrders, fetchProducts, verifyConnection, ShopifyError } from '../src/shopify.js';
 import { transformOrderPage, transformProductPage } from '../src/transform.js';

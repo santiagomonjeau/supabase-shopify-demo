@@ -15,6 +15,9 @@
  * rows really were rewritten in place.
  */
 
+// Must come first: switches to a supported runtime before supabase-js loads.
+import '../src/require-node-22.js';
+
 import { spawn } from 'node:child_process';
 
 import { readClient } from '../src/supabase.js';

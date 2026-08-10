@@ -8,9 +8,9 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test \"test/*.test.js\"",
-    "test:unit": "node --test \"test/*.test.js\"",
-    "test:live": "node --test \"test/live/*.test.js\"",
+    "test": "node bin/run-tests.js",
+    "test:unit": "node bin/run-tests.js",
+    "test:live": "node bin/run-tests.js --live",
     "eval": "node bin/eval-agent.js",
     "sync": "node bin/sync.js",
     "query": "node bin/query.js",

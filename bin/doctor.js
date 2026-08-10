@@ -10,6 +10,9 @@
  * an assumption: it attempts a write and requires it to be refused.
  */
 
+// Must come first: switches to a supported runtime before supabase-js loads.
+import '../src/require-node-22.js';
+
 import { readClient, writeClient } from '../src/supabase.js';
 import { verifyConnection } from '../src/shopify.js';
 import { reportConfig } from '../src/config.js';

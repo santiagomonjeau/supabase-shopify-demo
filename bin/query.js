@@ -15,6 +15,9 @@
  * and says explicitly when a result is empty.
  */
 
+// Must come first: switches to a supported runtime before supabase-js loads.
+import '../src/require-node-22.js';
+
 import { ConfigError } from '../src/config.js';
 import { QUERIES, QUERY_NAMES, runQuery } from '../src/queries.js';
 import { RANGE_NAMES, resolveRange } from '../src/dates.js';

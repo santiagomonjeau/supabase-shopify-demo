@@ -12,10 +12,7 @@
  * the harness surfaces it.
  */
 
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-
-const run = promisify(execFile);
+import { spawnOnNode22, unsupportedRuntimeMessage } from '../../src/node22.js';
 
 const WATCHED = /[\\/](src|bin|test)[\\/].+\.(js|mjs)$/;
 
@@ -34,14 +31,24 @@ async function main() {
   // Only source changes matter. Editing a README should not run tests.
   if (!WATCHED.test(filePath)) return;
 
-  try {
-    // Only the offline suite. Live tests live in test/live/ and are not run here.
-    await run(process.execPath, ['--test', 'test/*.test.js'], {
-      cwd: process.cwd(),
-      timeout: 55_000,
-    });
-  } catch (error) {
-    const output = `${error.stdout ?? ''}${error.stderr ?? ''}`;
+  // Only the offline suite. Live tests live in test/live/ and are not run here.
+  // `node --test` only expands globs on Node 21+, and the tests themselves need
+  // Node 22, so this has to run on a supported runtime rather than on whatever
+  // Node the harness used to launch this hook.
+  const result = spawnOnNode22(['--test', 'test/*.test.js'], {
+    cwd: process.cwd(),
+    timeout: 55_000,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    encoding: 'utf8',
+  });
+
+  if (!result) {
+    console.error(`Could not run the unit tests: ${unsupportedRuntimeMessage()}`);
+    process.exit(1);
+  }
+
+  if (result.status !== 0) {
+    const output = `${result.stdout ?? ''}${result.stderr ?? ''}`;
     const failures = output
       .split('\n')
       .filter((line) => /^not ok |^\s+error:|^# fail/.test(line))
