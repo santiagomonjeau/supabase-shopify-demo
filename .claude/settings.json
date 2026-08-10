@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": [
+      "Bash(node bin/query.js:*)",
+      "Bash(npm run query:*)",
+      "Bash(node bin/report.js:*)",
+      "Bash(npm run report:*)",
+      "Bash(node --test:*)",
+      "Bash(npm test:*)"
+    ],
+    "deny": [
+      "Bash(curl:*)",
+      "Bash(wget:*)",
+      "Bash(psql:*)",
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "WebFetch",
+      "WebSearch"
+    ]
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node .claude/hooks/run-unit-tests.mjs",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}
