@@ -1,0 +1,20 @@
+{
+  "name": "acentecom-store-assistant",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Shopify -> Supabase sync, a read-only store analyst agent, and a daily report skill for Claude Code.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "sync": "node bin/sync.js",
+    "query": "node bin/query.js",
+    "report": "node bin/report.js",
+    "doctor": "node bin/doctor.js"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.45.0",
+    "dotenv": "^16.4.5"
+  }
+}
