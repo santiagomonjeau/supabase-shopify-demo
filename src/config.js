@@ -20,6 +20,13 @@ class ConfigError extends Error {
     );
     this.name = 'ConfigError';
   }
+
+  /** For problems where the variable is set but wrong, not absent. */
+  static invalid(message) {
+    const error = new ConfigError(['-'], '');
+    error.message = `${message}\nSee .env.example and README.md.`;
+    return error;
+  }
 }
 
 function require_(keys, hint) {
@@ -44,22 +51,75 @@ export function shopifyConfig() {
   };
 }
 
+// This project uses the current Supabase API key format only -- `sb_secret_…`
+// and `sb_publishable_…`. The legacy service_role / anon JWTs are deliberately
+// not supported: those keys can only be rotated wholesale, whereas the current
+// format can be named, rotated and revoked one key at a time.
+const SECRET_PREFIX = 'sb_secret_';
+const PUBLISHABLE_PREFIX = 'sb_publishable_';
+
+/**
+ * The one mistake that would silently void the read-only guarantee is a secret
+ * key sitting in the publishable slot: everything keeps working, but RLS is
+ * bypassed and nothing looks wrong. So both keys are checked by prefix, in both
+ * directions, before either client is constructed.
+ */
+export function assertPublishableKey(key, varName = 'SUPABASE_PUBLISHABLE_KEY') {
+  if (key.startsWith(SECRET_PREFIX)) {
+    throw ConfigError.invalid(
+      `${varName} contains a SECRET key (${SECRET_PREFIX}…).\n` +
+        `A secret key bypasses row-level security, which would silently void the ` +
+        `analyst agent's read-only guarantee. Use the publishable key instead.`
+    );
+  }
+  if (!key.startsWith(PUBLISHABLE_PREFIX)) {
+    throw ConfigError.invalid(
+      `${varName} does not look like a Supabase publishable key (expected ${PUBLISHABLE_PREFIX}…).\n` +
+        `Legacy anon JWTs are not supported. Copy the publishable key from ` +
+        `Project Settings > API Keys.`
+    );
+  }
+}
+
+export function assertSecretKey(key, varName = 'SUPABASE_SECRET_KEY') {
+  if (key.startsWith(PUBLISHABLE_PREFIX)) {
+    throw ConfigError.invalid(
+      `${varName} contains a PUBLISHABLE key (${PUBLISHABLE_PREFIX}…).\n` +
+        `The sync job needs write access. Use a secret key instead.`
+    );
+  }
+  if (!key.startsWith(SECRET_PREFIX)) {
+    throw ConfigError.invalid(
+      `${varName} does not look like a Supabase secret key (expected ${SECRET_PREFIX}…).\n` +
+        `Legacy service_role JWTs are not supported. Create one under ` +
+        `Project Settings > API Keys > Secret keys.`
+    );
+  }
+}
+
 /** Write credentials. Only the sync job should ever call this. */
 export function supabaseWriteConfig() {
   const env = require_(
-    ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY'],
-    'The sync job writes with the service-role key so it can bypass RLS.'
+    ['SUPABASE_URL', 'SUPABASE_SECRET_KEY'],
+    'The sync job writes with a secret key, which bypasses RLS.'
   );
-  return { url: env.SUPABASE_URL, key: env.SUPABASE_SERVICE_ROLE_KEY };
+  assertSecretKey(env.SUPABASE_SECRET_KEY);
+  return { url: env.SUPABASE_URL, key: env.SUPABASE_SECRET_KEY, keyName: 'SUPABASE_SECRET_KEY' };
 }
 
 /** Read credentials. Used by the query layer behind the analyst agent. */
 export function supabaseReadConfig() {
   const env = require_(
-    ['SUPABASE_URL', 'SUPABASE_ANON_KEY'],
-    'The query layer reads with the anon key; RLS grants it SELECT and nothing else.'
+    ['SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY'],
+    'The query layer reads with the publishable key; it resolves to the anon role, ' +
+      'which RLS grants SELECT and nothing else.'
   );
-  return { url: env.SUPABASE_URL, key: env.SUPABASE_ANON_KEY };
+  assertPublishableKey(env.SUPABASE_PUBLISHABLE_KEY);
+  return {
+    url: env.SUPABASE_URL,
+    key: env.SUPABASE_PUBLISHABLE_KEY,
+    keyName: 'SUPABASE_PUBLISHABLE_KEY',
+  };
 }
 
 /** Presentation settings. Both have safe defaults, so neither is required. */

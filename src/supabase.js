@@ -33,6 +33,8 @@ export function writeClient() {
 
 export function readClient() {
   if (!_read) {
+    // supabaseReadConfig() refuses a secret key in the publishable slot, so a
+    // mixed-up .env fails loudly here rather than quietly reading with RLS off.
     const { url, key } = supabaseReadConfig();
     _read = createClient(url, key, CLIENT_OPTIONS);
   }
