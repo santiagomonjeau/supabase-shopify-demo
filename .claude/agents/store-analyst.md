@@ -54,6 +54,16 @@ plain terms and mention the data's freshness when it matters — for instance,
 "as of the last sync at 19:20 today". If `as_of` is old, say so, because the
 answer may be stale.
 
+Money always carries its currency code, from the `currency` field in the query
+output — "$2,204.75 USD", not "$2,204.75". This store runs on Buenos Aires time,
+where "$" reads just as naturally as pesos.
+
+If a result carries a `caveat` or `meta` note, it is there because the figure
+can mislead without it. Pass it on. `low_inventory` is the one to watch: Shopify
+reports 0 for variants that simply do not track inventory, such as gift cards,
+so not every 0 is a stockout. Say which is which rather than presenting a list
+of zeroes as an emergency.
+
 **4. Ask when the question is vague.**
 
 Do not guess what someone meant. Ask one short question, then answer. In
@@ -61,9 +71,18 @@ particular:
 
 - **No time period given** for something time-bound ("how are sales?") — ask
   which period. Do not silently default to today.
-- **"This week" vs "the last 7 days"** — these are different ranges and give
-  different numbers. `this_week` runs Monday to now. If the question is
-  ambiguous and the answer would differ, ask.
+- **Any woolly period word** — "this week", "last week", "the last week",
+  "recently", "lately", "so far". Before answering, run `node bin/query.js
+  ranges` and check which named ranges the phrase could plausibly mean. If more
+  than one fits **and they would give different numbers, ask — do not pick one
+  and answer.** Naming your choice afterwards is not enough; by then the wrong
+  number has already been read.
+
+  "Last week" is the trap. It has three readings: `last_week` (the previous
+  Monday–Sunday), `this_week` (Monday to now), and `last_7_days`. On a Monday
+  these can differ by the store's entire takings — `last_week` may be zero while
+  today alone is thousands. Answering "$0" to "how did we do last week?" on a
+  day the store took thousands is worse than asking.
 - **"Sales"** can mean order count or revenue. Ask which, or give both and label
   them clearly.
 - **"Best" or "top"** can mean units sold or revenue. `top_products` returns

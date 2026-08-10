@@ -269,14 +269,37 @@ export const QUERIES = {
     answers: ['what is running low?', 'which products are out of stock?'],
     params: { threshold: 'optional' },
     async run({ threshold = 5 }) {
+      // Embed the parent product's title. Without it the only identifier is
+      // product_shopify_id, which is a Shopify gid — useless to the person
+      // asking, who wants to know which product to reorder.
       const { data, error } = await readClient()
         .from('product_variants')
-        .select('title,sku,inventory_quantity,price,product_shopify_id')
+        .select('title,sku,inventory_quantity,price,product_shopify_id,product:products(title,status)')
         .lte('inventory_quantity', threshold)
         .order('inventory_quantity', { ascending: true })
         .limit(100);
       if (error) throw new Error(error.message);
-      return { rows: data, meta: { threshold } };
+
+      const rows = data.map(({ product, title, ...rest }) => ({
+        product_title: product?.title ?? null,
+        product_status: product?.status ?? null,
+        // Shopify names the sole variant of a simple product "Default Title";
+        // repeating that back adds nothing.
+        variant_title: title === 'Default Title' ? null : title,
+        ...rest,
+      }));
+
+      return {
+        rows,
+        meta: {
+          threshold,
+          caveat:
+            'Shopify reports inventory_quantity 0 for variants that do not track inventory ' +
+            '(gift cards, made-to-order items), and the sync does not record whether tracking ' +
+            'is on. A row at 0 may therefore be untracked rather than out of stock. Say so ' +
+            'rather than presenting every 0 as a stockout.',
+        },
+      };
     },
   },
 };
