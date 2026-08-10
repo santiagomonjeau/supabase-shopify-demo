@@ -13,7 +13,8 @@
     "sync": "node bin/sync.js",
     "query": "node bin/query.js",
     "report": "node bin/report.js",
-    "doctor": "node bin/doctor.js"
+    "doctor": "node bin/doctor.js",
+    "verify": "node bin/verify.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.0",

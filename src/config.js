@@ -59,6 +59,24 @@ const SECRET_PREFIX = 'sb_secret_';
 const PUBLISHABLE_PREFIX = 'sb_publishable_';
 
 /**
+ * Normalise the Supabase project URL.
+ *
+ * The dashboard shows several URLs and it is easy to copy the REST endpoint
+ * (`https://<ref>.supabase.co/rest/v1/`) instead of the project URL. supabase-js
+ * appends `/rest/v1/` itself, so the doubled path yields PGRST125 "Invalid path
+ * specified in request URL" on every single call -- an error that looks like a
+ * permissions problem and sends you hunting in the wrong place.
+ */
+export function normaliseSupabaseUrl(raw) {
+  let url = String(raw).trim().replace(/\/+$/, '');
+  url = url.replace(/\/(rest|auth|storage|realtime)\/v1$/i, '');
+  if (!/^https?:\/\//.test(url)) {
+    throw ConfigError.invalid(`SUPABASE_URL must start with https:// (got ${JSON.stringify(raw)}).`);
+  }
+  return url;
+}
+
+/**
  * The one mistake that would silently void the read-only guarantee is a secret
  * key sitting in the publishable slot: everything keeps working, but RLS is
  * bypassed and nothing looks wrong. So both keys are checked by prefix, in both
@@ -104,7 +122,11 @@ export function supabaseWriteConfig() {
     'The sync job writes with a secret key, which bypasses RLS.'
   );
   assertSecretKey(env.SUPABASE_SECRET_KEY);
-  return { url: env.SUPABASE_URL, key: env.SUPABASE_SECRET_KEY, keyName: 'SUPABASE_SECRET_KEY' };
+  return {
+    url: normaliseSupabaseUrl(env.SUPABASE_URL),
+    key: env.SUPABASE_SECRET_KEY,
+    keyName: 'SUPABASE_SECRET_KEY',
+  };
 }
 
 /** Read credentials. Used by the query layer behind the analyst agent. */
@@ -116,7 +138,7 @@ export function supabaseReadConfig() {
   );
   assertPublishableKey(env.SUPABASE_PUBLISHABLE_KEY);
   return {
-    url: env.SUPABASE_URL,
+    url: normaliseSupabaseUrl(env.SUPABASE_URL),
     key: env.SUPABASE_PUBLISHABLE_KEY,
     keyName: 'SUPABASE_PUBLISHABLE_KEY',
   };
