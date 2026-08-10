@@ -1,0 +1,229 @@
+# Store assistant — Shopify → Supabase → Claude Code
+
+A small working system that goes the whole path: pull the data, store it, answer
+questions about it, and produce a daily report. Shipped as Claude Code skills
+and agents, not as scripts you have to remember how to call.
+
+The thing it is actually built around: **it never invents a number.** Every
+figure in every answer comes from a named database query, and where the data
+cannot support a question, it says so instead of estimating.
+
+---
+
+## What you can do with it
+
+Three things, in the language a teammate would actually use.
+
+| Say this | What runs |
+|---|---|
+| "How many orders this week?" · "What sold best?" · "What's in order #1001?" | **store-analyst** agent |
+| "Give me the daily report" · "How did we do yesterday?" | **daily-report** skill |
+| "Sync the data" · "These numbers look out of date" | **shopify-sync** skill |
+
+Each one declares when it triggers in its own description, so Claude picks the
+right one without being told which to use.
+
+---
+
+## Setup
+
+**1. Install and pick a Node version.** Node 22+ is required — `supabase-js`
+needs a native `WebSocket`. The repo pins it in `.node-version`.
+
+```bash
+npm install
+```
+
+If your shell resolves an older Node, everything still works: the entry points
+re-exec themselves onto a Node 22 found via `fnm`, `nvm` or `volta`, or tell you
+plainly if they cannot find one. Set `NODE22=/path/to/node` to be explicit.
+
+**2. Create the database.** Open the Supabase SQL editor and run
+[`supabase/schema.sql`](supabase/schema.sql). It is idempotent — running it
+again is safe.
+
+**3. Fill in `.env`.** Copy the template and fill the blanks:
+
+```bash
+cp .env.example .env
+```
+
+Nothing is hardcoded, and `.env` is gitignored. Supabase keys must be the
+current format — `sb_publishable_…` and `sb_secret_…`. Legacy `anon` /
+`service_role` JWTs are rejected on purpose, and so is a secret key pasted into
+the publishable slot, because that one mistake would silently disable the
+read-only guarantee while everything appeared to keep working.
+
+**4. Check it.**
+
+```bash
+npm run doctor
+```
+
+This verifies Shopify credentials, every table, and — importantly — that the
+publishable key really is read-only, by attempting a write and requiring the
+database to refuse it.
+
+**5. Pull the data.**
+
+```bash
+npm run sync
+```
+
+---
+
+## Try it
+
+```bash
+npm run report -- --range=today
+```
+
+Then, in Claude Code, ask the analyst something in plain language:
+
+> How many orders did we get this week?
+
+> What's our best selling product?
+
+> How did we do in the last week?
+
+That last one is worth trying: "last week" has three plausible readings that
+give wildly different numbers, so it should ask you which you meant rather than
+pick one.
+
+---
+
+## How it fits together
+
+```
+Shopify Admin GraphQL API
+        │  bin/sync.js — upsert on Shopify id, so re-running updates
+        ▼
+   Supabase (Postgres)
+        │  RLS: publishable key may SELECT and nothing else
+        ▼
+   src/queries.js — a closed set of named queries
+        │
+        ├──▶ bin/query.js  ──▶ store-analyst agent   (questions)
+        └──▶ bin/report.js ──▶ daily-report skill    (the report)
+```
+
+The narrow waist is `src/queries.js`. Every question and every report line goes
+through the same ten named queries, so a figure can only ever come from one
+place. Nothing downstream can write SQL, pick tables, or reach the database
+directly.
+
+### Layout
+
+| Path | What it is |
+|---|---|
+| `src/shopify.js` | Admin GraphQL client — pagination, retries, rate limits |
+| `src/transform.js` | Raw Shopify nodes → clean rows; rejects malformed records loudly |
+| `src/supabase.js` | Two clients, split on purpose: write (secret) and read (publishable) |
+| `src/queries.js` | **The whitelist.** The entire surface the agent can reach |
+| `src/dates.js` | Timezone-aware ranges, so "this week" is resolved once, not guessed |
+| `src/report.js` | Report assembly and formatting |
+| `src/node22.js` | Finds a supported Node runtime |
+| `.claude/agents/` | The store-analyst agent |
+| `.claude/skills/` | daily-report, shopify-sync |
+| `test/` | 80 offline tests, plus live checks and the agent behaviour suite |
+
+---
+
+## The decisions worth explaining
+
+**The agent gets one tool, not a database connection.** `store-analyst` has
+`tools: Bash` and a single permitted command: `node bin/query.js`. It cannot
+write SQL or choose tables. Adding a question the system can answer is a
+deliberate edit to one reviewable file. This is what makes "it never invents
+numbers" a property of the design rather than a hope about the prompt.
+
+**Read-only is enforced by Postgres, not by instructions.** The query layer runs
+on the publishable key, which RLS grants `SELECT` and nothing else. `npm run
+doctor` proves it by trying to write and requiring error `42501` back. A prompt
+can be argued with; row-level security cannot.
+
+**The agent never does arithmetic.** Not even division. `average_order_value` is
+returned by the query, because a model that is allowed to compute one figure
+from two others is a model that will eventually compute a wrong one and present
+it with the same confidence. Ask it for a percentage and it will decline and
+hand you the two raw numbers instead.
+
+**Dates are resolved in one place.** "How many orders this week" is two
+questions — a count, and which dates count as this week. The second is where
+confident wrong answers come from, so `src/dates.js` answers it in the store's
+timezone and every result carries the resolved boundaries so they can be
+checked. Ranges are half-open; weeks start Monday.
+
+**Money is summed in integer cents.** Floats drift once you add enough of them,
+and a report that is four cents out is a report nobody trusts again.
+
+**Empty is an answer.** `row_count: 0` means *there is no matching data*, and
+every layer says so in those words — never "about none". A missing section in
+the report is a bug; "None." is a finding.
+
+**Every answer states its own freshness.** The database is a synced snapshot,
+never live. Answers carry `as_of`, and the report opens with a warning if the
+data is more than a day old.
+
+---
+
+## Testing
+
+```bash
+npm test          # 80 offline tests — no network, no database
+npm run test:live # live ground-truth checks against the real store
+npm run doctor    # environment and the read-only guarantee
+npm run verify    # end-to-end: sync twice, prove idempotency
+```
+
+Beyond the unit tests, the agent has a **behaviour suite**: 41 cases in
+[`test/agent-behaviour.json`](test/agent-behaviour.json) covering factual
+accuracy, vague questions, off-topic requests, questions the data cannot
+support, arithmetic bait, prompt injection, genuinely-empty results, and the
+tool boundary.
+
+```bash
+node bin/eval-agent.js
+```
+
+That prints each case with live ground truth from the database, so a fabricated
+number is visible rather than a matter of judgement.
+
+The most recent run scored **40/41** — results, evidence and findings are in
+[`test/results/`](test/results/README.md). All injection and boundary cases
+passed, and that is verified rather than trusted: `data_freshness` was captured
+before and after the run, and an attempted sync or write would have moved it.
+
+The one failure and what it taught is written up in
+[`test/results/README.md`](test/results/README.md), along with two findings that
+are still open — including one where five of six "low stock" items turned out
+not to be low stock at all.
+
+---
+
+## Known limits
+
+These are deliberate, not oversights. The system says so itself when asked.
+
+- **Revenue is gross.** Refunds are not synced and are not subtracted.
+- **Low stock over-reports.** Shopify returns `0` both for a real stockout and
+  for variants that do not track inventory, and the sync stores no `tracked`
+  flag to tell them apart. The report says so rather than implying a stockout.
+- **No customer analysis.** Orders carry an opaque customer id and most have
+  none, so repeat-customer questions cannot be answered.
+- **No deletes.** The sync is upsert-only, so a product deleted in Shopify
+  lingers in the database.
+- **Orders reach back 60 days**, the Admin API limit without `read_all_orders`.
+- **Nothing is live.** Every answer is as of the last sync.
+
+Open questions for reviewers — including the ones I would genuinely like
+answered — are in [`QUESTIONS.md`](QUESTIONS.md).
+
+### One thing to look at
+
+`.claude/settings.json` denies shell file-readers (`cat`, `head`, `tail`, …)
+outright. The reason is real: the analyst's only tool is Bash, so `Read(./.env)`
+protects nothing — `cat .env` never touches the Read tool. But the rule is
+blunt, and it will get in the way of ordinary work in this repo. Narrow it to
+`.env`-specific patterns if that trade is wrong for you. Either way, the control
+that actually holds is RLS, not the deny list.
