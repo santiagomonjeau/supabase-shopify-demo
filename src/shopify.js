@@ -140,6 +140,7 @@ const PRODUCTS_QUERY = /* GraphQL */ `
         updatedAt
         publishedAt
         variants(first: 100) {
+          pageInfo { hasNextPage endCursor }
           nodes {
             id
             title
@@ -179,6 +180,7 @@ const ORDERS_QUERY = /* GraphQL */ `
         totalDiscountsSet     { shopMoney { amount } }
         totalPriceSet         { shopMoney { amount currencyCode } }
         lineItems(first: 100) {
+          pageInfo { hasNextPage endCursor }
           nodes {
             id
             title
@@ -203,14 +205,87 @@ function updatedSince(since) {
   return since ? `updated_at:>='${since}'` : null;
 }
 
-/** Yields pages of raw product nodes. */
-export function fetchProducts({ since = null, cfg = shopifyConfig() } = {}) {
-  return paginate(PRODUCTS_QUERY, { search: updatedSince(since) }, (d) => d.products, cfg);
+// Nested connections cannot be paginated from inside the parent query, so a
+// product with more than PAGE_SIZE variants -- or an order with more than
+// PAGE_SIZE line items -- comes back truncated with no error at all. Left
+// unhandled that is silent data loss, and on orders it means a wrong revenue
+// figure that nothing would flag. These queries fetch the remainder.
+
+const PRODUCT_VARIANTS_QUERY = /* GraphQL */ `
+  query ProductVariantsPage($id: ID!, $first: Int!, $after: String) {
+    product(id: $id) {
+      variants(first: $first, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id title sku price compareAtPrice inventoryQuantity position createdAt updatedAt
+        }
+      }
+    }
+  }
+`;
+
+const ORDER_LINE_ITEMS_QUERY = /* GraphQL */ `
+  query OrderLineItemsPage($id: ID!, $first: Int!, $after: String) {
+    order(id: $id) {
+      lineItems(first: $first, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id title sku quantity
+          product { id }
+          variant { id }
+          originalUnitPriceSet { shopMoney { amount } }
+          totalDiscountSet     { shopMoney { amount } }
+        }
+      }
+    }
+  }
+`;
+
+/**
+ * Append the remaining pages of a truncated nested connection, in place.
+ * `exec` is injectable so the truncation behaviour can be unit-tested offline.
+ */
+export async function completeNested(node, key, query, pick, cfg, exec = graphql) {
+  const connection = node[key];
+  if (!connection?.pageInfo?.hasNextPage) return 0;
+
+  let after = connection.pageInfo.endCursor;
+  let added = 0;
+
+  for (;;) {
+    const data = await exec(query, { id: node.id, first: PAGE_SIZE, after }, cfg);
+    const page = pick(data);
+    if (!page) break;
+
+    connection.nodes.push(...(page.nodes ?? []));
+    added += page.nodes?.length ?? 0;
+
+    if (!page.pageInfo?.hasNextPage) break;
+    after = page.pageInfo.endCursor;
+  }
+
+  connection.pageInfo.hasNextPage = false;
+  return added;
 }
 
-/** Yields pages of raw order nodes. */
-export function fetchOrders({ since = null, cfg = shopifyConfig() } = {}) {
-  return paginate(ORDERS_QUERY, { search: updatedSince(since) }, (d) => d.orders, cfg);
+/** Yields pages of raw product nodes, with variant lists completed. */
+export async function* fetchProducts({ since = null, cfg = shopifyConfig() } = {}) {
+  for await (const page of paginate(PRODUCTS_QUERY, { search: updatedSince(since) }, (d) => d.products, cfg)) {
+    for (const product of page) {
+      await completeNested(product, 'variants', PRODUCT_VARIANTS_QUERY, (d) => d.product?.variants, cfg);
+    }
+    yield page;
+  }
+}
+
+/** Yields pages of raw order nodes, with line-item lists completed. */
+export async function* fetchOrders({ since = null, cfg = shopifyConfig() } = {}) {
+  for await (const page of paginate(ORDERS_QUERY, { search: updatedSince(since) }, (d) => d.orders, cfg)) {
+    for (const order of page) {
+      await completeNested(order, 'lineItems', ORDER_LINE_ITEMS_QUERY, (d) => d.order?.lineItems, cfg);
+    }
+    yield page;
+  }
 }
 
 /** Cheap connectivity + scope check. Returns the shop name on success. */

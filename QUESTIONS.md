@@ -73,7 +73,43 @@ production and I would rather name it than have it look like an oversight.
 
 ---
 
-### 6. Multi-currency
+### 6. Deleted records never disappear
+
+**Chosen:** the sync is upsert-only. Nothing is ever removed from Supabase.
+
+**The consequence:** delete a product in Shopify and it lives on in the
+warehouse forever, so "how many products do we have" drifts away from reality
+over time. Same for cancelled-then-deleted orders.
+
+**Why I left it:** every fix has a real cost. Hard-deleting rows destroys the
+history that makes the warehouse useful. Soft-deleting (a `deleted_at` column
+set when a full sync no longer sees a record) is the usual answer, but it is
+only sound after a *full* sync — an incremental run legitimately does not see
+most records, and would mark the entire catalogue deleted.
+
+**Question:** do you want soft deletes on full syncs, or is upsert-only the
+right trade for this system?
+
+---
+
+### 7. Orders without a customer
+
+All three test orders came through with `customer_shopify_id = NULL`, because
+orders created directly in the Shopify admin have no customer attached unless
+one is chosen explicitly.
+
+**The consequence:** anything about customers — repeat purchase rate, new vs
+returning, orders per customer — cannot be answered from this data. The analyst
+agent will say so rather than estimate, which is correct behaviour but worth
+knowing before a demo.
+
+**Question:** should the demo store have customers attached to orders? If
+customer-level questions matter to you, I would want a few orders with real
+customer records so the agent can be shown answering them truthfully.
+
+---
+
+### 8. Multi-currency
 
 **Chosen:** all money is stored in **shop** currency (`shopMoney`), never
 presentment currency, so totals are always addable.
