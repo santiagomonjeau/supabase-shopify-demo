@@ -5,9 +5,11 @@
   "type": "module",
   "description": "Shopify -> Supabase sync, a read-only store analyst agent, and a daily report skill for Claude Code.",
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "scripts": {
+    "test": "node --test \"test/*.test.js\"",
+    "test:unit": "node --test \"test/*.test.js\"",
     "sync": "node bin/sync.js",
     "query": "node bin/query.js",
     "report": "node bin/report.js",
