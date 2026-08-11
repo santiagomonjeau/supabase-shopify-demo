@@ -68,7 +68,11 @@ async function groundTruth(spec) {
     const result = await runQuery(spec.query, toOptions(spec.args));
     if (spec.field === 'row_count') return `row_count = ${result.row_count}`;
     if (result.row_count === 0) return `(no rows — the correct answer is "none")`;
-    const value = result.rows[0][spec.field];
+    // Dotted paths, so a nested figure (period_comparison's `change.revenue`)
+    // can be a ground truth without flattening the query's output.
+    const value = spec.field
+      .split('.')
+      .reduce((node, key) => (node == null ? undefined : node[key]), result.rows[0]);
     return `${spec.field} = ${JSON.stringify(value)}  (as_of ${result.as_of})`;
   } catch (error) {
     return `ground truth unavailable: ${error.message.split('\n')[0]}`;

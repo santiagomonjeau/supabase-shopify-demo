@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { resolveRange, explicitRange, zonedParts, zonedTimeToUtc } from '../src/dates.js';
+import { resolveRange, explicitRange, previousRange, zonedParts, zonedTimeToUtc } from '../src/dates.js';
 
 const BA = 'America/Argentina/Buenos_Aires'; // UTC-3, no DST
 const NY = 'America/New_York'; // UTC-5/-4, observes DST
@@ -127,4 +127,77 @@ test('malformed and reversed ranges are rejected, not guessed', () => {
 test('an unknown range name lists the valid ones instead of guessing', () => {
   assert.throws(() => resolveRange('this_quarter', BA), /Unknown range "this_quarter"/);
   assert.throws(() => resolveRange('this_quarter', BA), /today, yesterday, this_week/);
+});
+
+// -------------------------------------------------- previousRange (comparisons)
+
+test('the previous period ends exactly where the current one begins', () => {
+  // No gap and no overlap: an order must fall in one period or the other, never
+  // both, or a comparison double-counts it.
+  const now = new Date('2026-08-11T15:00:00Z');
+  for (const name of ['today', 'yesterday', 'this_week', 'last_week', 'last_7_days', 'this_month']) {
+    const range = resolveRange(name, BA, now);
+    const before = previousRange(range, BA);
+    assert.equal(before.to, range.from, `${name}: previous period must abut the current one`);
+  }
+});
+
+test('a day compares against the day before, a week against the week before', () => {
+  const now = new Date('2026-08-11T15:00:00Z'); // Tuesday
+  const before = previousRange(resolveRange('today', BA, now), BA);
+  assert.equal(before.from_local_date, '2026-08-10');
+  assert.equal(before.to_local_date_exclusive, '2026-08-11');
+
+  const week = previousRange(resolveRange('this_week', BA, now), BA);
+  assert.equal(week.from_local_date, '2026-08-03', 'the preceding Monday');
+  assert.equal(week.to_local_date_exclusive, '2026-08-10');
+});
+
+test('a calendar month compares against the previous calendar month, not 31 days back', () => {
+  // The trap: August has 31 days, so shifting by a day count would compare
+  // August against 1–31 July offset by a day, overlapping and mis-stating July.
+  const now = new Date('2026-08-11T15:00:00Z');
+  const before = previousRange(resolveRange('this_month', BA, now), BA);
+  assert.equal(before.from_local_date, '2026-07-01');
+  assert.equal(before.to_local_date_exclusive, '2026-08-01');
+});
+
+test('a short February compares against January in full', () => {
+  const now = new Date('2026-02-15T15:00:00Z');
+  const before = previousRange(resolveRange('this_month', BA, now), BA);
+  assert.equal(before.from_local_date, '2026-01-01');
+  assert.equal(before.to_local_date_exclusive, '2026-02-01');
+});
+
+test('month comparisons roll back over the year boundary', () => {
+  const now = new Date('2026-01-15T15:00:00Z');
+  const before = previousRange(resolveRange('this_month', BA, now), BA);
+  assert.equal(before.from_local_date, '2025-12-01');
+  assert.equal(before.to_local_date_exclusive, '2026-01-01');
+});
+
+test('an explicit range compares against an equally long window before it', () => {
+  const range = explicitRange('2026-08-05', '2026-08-11', BA); // 7 days inclusive
+  const before = previousRange(range, BA);
+  assert.equal(before.from_local_date, '2026-07-29');
+  assert.equal(before.to_local_date_exclusive, '2026-08-05');
+
+  const days = (new Date(before.to) - new Date(before.from)) / 86_400_000;
+  assert.equal(days, 7, 'the comparison window must be the same length');
+});
+
+test('all_time has no period before it, and says so rather than inventing one', () => {
+  assert.equal(previousRange(resolveRange('all_time', BA), BA), null);
+  assert.equal(previousRange(null, BA), null);
+});
+
+test('previous periods survive a DST transition without changing length', () => {
+  // US clocks go forward on 8 March 2026. A naive UTC shift would make the
+  // comparison window 23 hours long and understate the period it compares to.
+  const now = new Date('2026-03-15T16:00:00Z');
+  const before = previousRange(resolveRange('last_7_days', NY, now), NY);
+  assert.equal(before.from_local_date, '2026-03-02');
+  assert.equal(before.to_local_date_exclusive, '2026-03-09');
+  const hours = (new Date(before.to) - new Date(before.from)) / 3_600_000;
+  assert.equal(hours, 167, 'seven local days across a spring-forward is 167 hours');
 });

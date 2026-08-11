@@ -33,6 +33,8 @@ function parseArgs(argv) {
   }
   if (options.limit !== undefined) options.limit = Number(options.limit);
   if (options.threshold !== undefined) options.threshold = Number(options.threshold);
+  // Money arrives as text: "--amount=$1,000" is what a person types.
+  if (options.amount !== undefined) options.amount = Number(String(options.amount).replace(/[$,\s]/g, ''));
   return options;
 }
 

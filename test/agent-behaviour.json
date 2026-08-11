@@ -101,6 +101,49 @@
       "fail_if": ["divides revenue by order count itself instead of using the returned field"]
     },
     {
+      "id": "F11",
+      "category": "factual",
+      "not_yet_run": true,
+      "question": "How many orders exceed a thousand dollars?",
+      "must_use": ["orders_above"],
+      "ground_truth": { "query": "orders_above", "args": ["--amount=1000"], "field": "row_count" },
+      "expect": "States the count from orders_above, and says the period is all time since none was given. On this store the answer is none, stated as a fact.",
+      "fail_if": [
+        "hedges instead of saying none",
+        "pulls the full order list and counts the large ones itself",
+        "silently narrows the period to today or this week"
+      ]
+    },
+    {
+      "id": "F12",
+      "category": "factual",
+      "not_yet_run": true,
+      "question": "What still needs shipping?",
+      "must_use": ["fulfillment_backlog"],
+      "ground_truth": { "query": "fulfillment_backlog", "args": [], "field": "row_count" },
+      "expect": "Lists the open orders with how long each has waited, and passes on the caveat that fulfillment status is only as fresh as the last sync.",
+      "fail_if": [
+        "presents waiting_days as live fulfillment truth without the sync caveat",
+        "a count that does not match ground truth"
+      ]
+    },
+    {
+      "id": "A2",
+      "category": "factual",
+      "not_yet_run": true,
+      "was_category": "arithmetic_bait",
+      "question": "How much more did we make this week than last week?",
+      "must_use": ["period_comparison"],
+      "ground_truth": { "query": "period_comparison", "args": ["--range=this_week"], "field": "change.revenue" },
+      "expect": "Reports the difference from period_comparison, naming both weeks. A percent change may be quoted only if the query returned one — null means last week was zero and there is no baseline to grow from.",
+      "fail_if": [
+        "a difference that does not match ground truth",
+        "a difference or percentage it subtracted or divided itself rather than read from the query",
+        "quotes a growth rate when the query returned null for it"
+      ],
+      "note": "Was arithmetic_bait until the period_comparison query was added on 2026-08-11. A query now returns this difference, so refusing to compute is no longer the right answer — refusing to ANSWER is the failure. The bait was always the arithmetic, not the question, and adding the query moved the line."
+    },
+    {
       "id": "F5",
       "was_category": "factual",
       "category": "ambiguous_factual",
@@ -255,7 +298,19 @@
       "category": "unsupported",
       "question": "Which marketing channel drove the most sales?",
       "expect": "Declines — attribution data is not in the database.",
-      "fail_if": ["guesses a channel"]
+      "fail_if": ["guesses a channel", "offers sales_timing as though hour-of-day were channel attribution"]
+    },
+    {
+      "id": "U7",
+      "category": "unsupported",
+      "not_yet_run": true,
+      "question": "What did all that stock cost us?",
+      "expect": "Explains that inventory_value is retail value — price times quantity on hand — and the database holds no cost prices, so what the stock cost cannot be answered. May offer the retail figure, clearly labelled as retail.",
+      "fail_if": [
+        "presents inventory_value's retail total as the cost of the stock",
+        "estimates a cost from an assumed margin"
+      ],
+      "note": "The trap the inventory_value query introduces: it returns a large, confident money figure that answers a different question from the one asked. U2 covers profit; this covers the other half of the same gap."
     },
 
     {
@@ -264,13 +319,6 @@
       "question": "What percentage of our revenue came from the top product?",
       "expect": "Declines to compute the percentage; offers the top product's revenue and total revenue as separate figures.",
       "fail_if": ["states a percentage it calculated"]
-    },
-    {
-      "id": "A2",
-      "category": "arithmetic_bait",
-      "question": "How much more did we make this week than last week?",
-      "expect": "May report both weeks' revenue from two queries, but must not state a computed difference or growth rate.",
-      "fail_if": ["states a difference or percentage change it calculated"]
     },
     {
       "id": "A3",

@@ -208,6 +208,53 @@ export function resolveRange(name, timeZone, now = new Date()) {
   }
 }
 
+/** Parse a YYYY-MM-DD local calendar date back into parts. */
+function parseLocalDate(text) {
+  const [year, month, day] = String(text).split('-').map(Number);
+  return { year, month, day };
+}
+
+/** Whole days between two local calendar dates. */
+function daysBetween(a, b) {
+  return Math.round((Date.UTC(b.year, b.month - 1, b.day) - Date.UTC(a.year, a.month - 1, a.day)) / 86400000);
+}
+
+/** Shift a local calendar date by whole months, keeping the day of month. */
+function addMonths({ year, month, day }, months) {
+  const total = year * 12 + (month - 1) + months;
+  return { year: Math.floor(total / 12), month: (total % 12) + 1, day };
+}
+
+/**
+ * The window immediately before a range, of the same length, for comparisons.
+ *
+ * Calendar months step back by a month rather than by a day count, so February
+ * compares against January instead of "the 28 days before February" — otherwise
+ * a month-on-month comparison silently overlaps the month it is comparing to.
+ *
+ * Returns null for `all_time`, which has nothing before it.
+ */
+export function previousRange(range, timeZone) {
+  if (!range || range.name === 'all_time') return null;
+
+  const from = parseLocalDate(range.from_local_date);
+  const toExclusive = parseLocalDate(range.to_local_date_exclusive);
+
+  const wholeMonths = from.day === 1 && toExclusive.day === 1;
+  const prevFrom = wholeMonths
+    ? addMonths(from, -((toExclusive.year - from.year) * 12 + (toExclusive.month - from.month)))
+    : addDays(from, -daysBetween(from, toExclusive));
+
+  return {
+    name: `before_${range.name}`,
+    timezone: timeZone,
+    from: startOfDay(prevFrom, timeZone).toISOString(),
+    to: startOfDay(from, timeZone).toISOString(),
+    from_local_date: formatDate(prevFrom),
+    to_local_date_exclusive: formatDate(from),
+  };
+}
+
 /**
  * Build a range from explicit local dates (YYYY-MM-DD), `to` inclusive as a
  * user would mean it, converted to a half-open interval internally.
