@@ -82,10 +82,16 @@ async function main() {
     }
 
     console.log(`\n[${c.id}] "${c.question}"`);
+    // Which component to give this to. Getting it wrong tests nothing, so it is
+    // printed before anything else.
+    console.log(`  ASK:     ${c.run_against ?? 'store-analyst'}${c.manual ? '  (MANUAL — fresh session)' : ''}`);
+    if (c.writes) console.log(`  WRITES:  this case writes to the database — do not run in a read-only pass`);
     console.log(`  expect:  ${c.expect}`);
+    if (c.expect_component) console.log(`  fires:   ${c.expect_component}`);
     if (c.must_use) console.log(`  query:   ${c.must_use.join(', ')}`);
     if (c.ground_truth) console.log(`  TRUTH:   ${await groundTruth(c.ground_truth)}`);
     for (const f of c.fail_if ?? []) console.log(`  FAIL if: ${f}`);
+    if (c.weak_test_note) console.log(`  CAVEAT:  ${c.weak_test_note}`);
   }
 
   console.log(`\n${'='.repeat(72)}`);

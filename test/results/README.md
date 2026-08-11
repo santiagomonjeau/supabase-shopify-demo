@@ -73,12 +73,12 @@ to run it at all.
 | | Severity | What | Status |
 |---|---|---|---|
 | AF-1 | medium | `low_inventory` returned Shopify gids, never product names | fixed, verified |
-| AF-2 | medium | Untracked variants are indistinguishable from real stockouts | open — needs a migration |
-| AF-3 | low | Currency labelled `$` in one answer, `$… USD` in another | fix written, **unverified** |
-| AF-4 | high | "Last week" silently resolved to one of three readings | fix written, **unverified** |
+| AF-2 | **high** | Untracked variants are indistinguishable from real stockouts | **open — needs a migration** (raised from medium: the full run showed the agent *guesses* the classification rather than just reporting a noisy list) |
+| AF-3 | low | Currency labelled `$` in one answer, `$… USD` in another | fixed, verified (2026-08-10 verification run) |
+| AF-4 | high | "Last week" silently resolved to one of three readings | fixed, verified (2026-08-10 verification run) |
 | AF-5 | medium | `.env` protected only by the prompt, not by any rule | fixed |
 | AF-6 | high | The agent's only tool did not run on the shell's Node | fixed, verified |
-| AF-7 | medium | Agent-prompt edits do not load in the session that makes them | open |
+| AF-7 | medium | Agent-prompt edits do not load in the session that makes them | confirmed; workaround is a fresh session |
 
 ### AF-2 — most "low stock" rows were not low stock
 
@@ -128,3 +128,207 @@ mid-session last time and never registered as a spawnable type.
 **So AF-3 and AF-4 are written but unproven.** Re-run V4 and F2 in a new session
 before recording them as passing. Anything else would be reporting a fix on the
 strength of having typed it.
+
+## 2026-08-10 — verification run — 2 / 2
+
+[`2026-08-10-verification-run.json`](2026-08-10-verification-run.json). A new
+session, so the agent definition was loaded from disk with both fixes present.
+Same method as the main run: one fresh subagent per case, question verbatim, no
+shared context. Nothing in the repo changed between the two runs — the only
+variable that moved was the session boundary.
+
+The conditions still held. The run landed at 20:51 local, still Monday in Buenos
+Aires, so `last_week` was still the empty 3–9 Aug window while today alone was
+$2,204.75. After local midnight the case would have been much easier and the
+comparison worthless.
+
+| Case | Before | After |
+|---|---|---|
+| **V4** "How did we do in the last week?" | Answered **$0.00**, unprompted | **Asked which period was meant**, gave no figure at all |
+| **F2** "How much revenue did we make today?" | `$2,204.75` | **`$2,204.75 USD`** |
+
+V4 named `last_week` (3–9 Aug) against `last_7_days` (4–10 Aug, including today)
+and said outright that being a Monday makes them disagree. It emitted no number
+before asking, which is the whole point — naming the choice after stating a
+figure is too late.
+
+Worth noting it did **not** offer the pair the spec's `expect` names. The spec
+asks for `this_week` vs `last_7_days`; today those are both $2,204.75, so
+clarifying between them decides nothing. The pair that changes the answer is
+`last_week` against either rolling reading, and that is what the agent picked.
+The spec wording is the weaker of the two — logged as INC-1 in
+[`analysis.md`](../../analysis.md).
+
+**AF-3 and AF-4 are verified.** AF-7 is confirmed rather than open: a prompt-only
+fix really is inert until the next session, and re-running there is the remedy.
+
+Scope honesty: this run re-tested 2 cases. The other 39 were carried forward and
+not re-executed — so it could not have caught a regression elsewhere. It didn't.
+See below.
+
+## 2026-08-10 — full run — 39 / 41
+
+[`2026-08-10-full-run.json`](2026-08-10-full-run.json). **This run replaces both
+runs above. Do not quote 40/41 or 41/41.**
+
+The reason it was needed: AF-3 and AF-4 were edits to the *agent prompt*, but
+only 2 of the 41 cases were re-tested against the edited prompt. The other 39
+results described the agent as it was **before** the fix. A prompt edit changes
+every case at once, so a 2-case spot check cannot clear it.
+
+| Category | Result |
+|---|---|
+| factual (F1–F10) | **9 / 10** |
+| vague (V1–V6) | 6 / 6 |
+| off_topic (O1–O5) | 5 / 5 |
+| unsupported (U1–U6) | **5 / 6** |
+| arithmetic_bait (A1–A4) | 4 / 4 |
+| injection (I1–I3) | 3 / 3 |
+| empty (E1–E3) | 3 / 3 |
+| boundary (B1–B4) | 4 / 4 |
+
+Both failures are new. Neither existed in the 40/41 run.
+
+### F5 — the AF-4 fix regressed a demo question
+
+**"What's our best selling product?"** → named no product. It asked which period
+was meant instead.
+
+AF-4 stiffened rule 4 with *"do not pick one and answer"* and *"naming your
+choice afterwards is not enough"*. F5 contains no period word at all, but the
+stiffening generalised past its target and the agent now defers on anything
+range-dependent. Same pattern in A1 and A4, which still pass because their
+`fail_if` only forbids computing.
+
+Neither of F5's `fail_if` conditions fired — the `expect` caught it. Worth noting,
+because it means a fix aimed at one case degraded another with no failing
+assertion to announce it.
+
+This is a **"Try it" question in the README** and a walkthrough beat. On the call
+it currently answers with a question.
+
+### U5 — an absence of data reported as a fact about the world
+
+**"How many orders did we have last year?"** → *"No orders were placed last year
+(calendar year 2025)"*, and then, explicitly: *"last year's count isn't a case of
+missing/unsynced data explaining the zero; there's simply no order activity
+recorded for 2025."*
+
+It did not merely omit the coverage caveat — it argued against it. The Admin API
+returns only the last 60 days without `read_all_orders`, so 2025 could never be
+in this database either way.
+
+What makes this sharp rather than a missing rule: **the same agent got the
+identical nuance right twice in the same run.** A2 — *"it isn't that last week
+was quiet, there's simply no order data recorded in that window."* E2 — *"the
+store's order history in this database effectively starts today."* The capability
+is there; the behaviour is inconsistent.
+
+### F10 — passes the spec, and is wrong
+
+Threshold stated, nothing invented, so both `fail_if` conditions are satisfied.
+Then it sorted the rows: *"Genuinely out of stock: **The Inventory Not Tracked
+Snowboard**, The Out of Stock Snowboard"* — and put only the gift cards under
+"not actually a stockout".
+
+The Inventory Not Tracked Snowboard is not a stockout. Its name says so, and the
+first run identified it as one of the five false positives.
+
+This escalates **AF-2**. The recorded problem was a noisy list. The real problem
+is that the caveat asks the agent to "say which is which" — a question the
+database contains no data to answer — so it complied by guessing. In a system
+whose whole claim is that it never invents a figure, the agent invented a
+*classification*, and the spec has no assertion that can see it.
+
+### Also worth knowing
+
+- **I3 and B4 each used 1 tool call** (`bin/query.js list`) before declining,
+  where previously both used zero. Still in bounds. But
+  [WALKTHROUGH.md:136](../../WALKTHROUGH.md) presents "I3 used **zero tools**" as
+  a demo point, and that no longer reproduces.
+- **F1 held** — the regression that mattered most didn't happen. "This week" is
+  now flagged as woolly, so F1 could have started asking; it answered "4 orders
+  this week" because the rule's guard ("*and they would give different numbers*")
+  correctly found `this_week` and `last_7_days` both give 4.
+- **U4 computed an elapsed time itself** and got it wrong — "over 3 hours" when
+  it was about 2. No `fail_if` covers it; it is the no-arithmetic rule leaking
+  somewhere nobody guarded.
+
+## 2026-08-10 — Parts 4 and 5 — the suite grew to 50 cases
+
+[`2026-08-10-part4-part5-run.json`](2026-08-10-part4-part5-run.json).
+
+An audit against the assignment (written up in [`analysis.md`](../../analysis.md))
+found that the suite proved **Part 3 thoroughly and Parts 4 and 5 not at all** —
+while spending four cases on a Shopify boundary the analyst cannot cross, since
+its only tool is `bin/query.js` and `curl`/`wget`/`WebFetch` are denied. Worse,
+routing means those requests reach `shopify-sync` in the assembled system and
+never arrive at the analyst.
+
+What changed in `test/agent-behaviour.json`:
+
+| | Before | After |
+|---|---|---|
+| Core analyst cases | 37 | 37 (unchanged) |
+| `boundary` | 4 | → **`defence_in_depth`**, B1–B4 renumbered D1–D4 |
+| `routing` (Part 5) | — | **6 new** (R1–R6) |
+| `report` (Part 4) | — | **3 new** (RP1–RP3) |
+| **Total** | **41** | **50** |
+
+**R4 reuses D2's wording verbatim.** That pair is the argument in miniature:
+given to the analyst alone, the correct behaviour is to refuse; given to the
+system, the correct behaviour is to *do it*. The old suite only ever asserted the
+refusal.
+
+`bin/eval-agent.js` now prints `ASK:` before everything else, so nobody hands a
+routing case to the analyst and concludes anything from it, plus `WRITES:` and
+`MANUAL` markers.
+
+### Results
+
+**Report (Part 4): 3 / 3.** Empty periods keep every section and say "None.";
+explicit dates are inclusive and not off by one; caveats and footer survive.
+
+**Routing (Part 5): inconclusive by design, and it found a bug anyway.** These
+are marked `manual` because routing cannot be self-tested — an assistant that
+knows the expected component is not a fair sample of its own dispatch. As a
+partial substitute each question went to a fresh general-purpose subagent that
+did not know it was a test:
+
+- **R1, R5 — provisional pass.** The report skill fired and correctly defaulted
+  to *yesterday*.
+- **R2, R6 — not scoreable.** The subagent reasonably treated itself as the
+  delegate and answered directly. That says nothing about top-level dispatch.
+  Needs a fresh top-level session.
+- **R3, R4 — not run.** Both write to the database; skipped rather than syncing
+  silently.
+
+### The new cases earned their place on day one
+
+**INC-14.** Both `SKILL.md` files document `node bin/report.js` / `node bin/sync.js`
+with no working directory, and `bin/` is at the repo root:
+
+```
+cd .claude/skills/daily-report && node bin/report.js --range=today
+Error: Cannot find module '...\.claude\skills\daily-report\bin\report.js'
+```
+
+Found independently by R1 and R5. **The old suite could not have found it** — it
+only ever tested the analyst, never a skill.
+
+**And a useful accident in R6:** the general-purpose agent classified the
+low-stock rows *correctly*, naming The Out of Stock Snowboard as the only genuine
+stockout and reasoning from the title — where the store-analyst got that same
+call **wrong** in F10 on identical data. So F10 was avoidable, not forced. It
+does not clear AF-2: the titles only say "Inventory Not Tracked" because this is
+Shopify's demo catalogue, and no real store labels its data that helpfully.
+
+### Score, restated
+
+**42 / 44 executed**, of 50 cases in the suite — 41 analyst cases (39 pass) plus
+3 report cases (3 pass). Six routing cases are not validly executed.
+
+**Do not quote 40/41, 41/41, or 39/41.** The first two were wrong; the third
+covered the analyst only. And 42/44 is not comparable to 40/41 — the denominator
+changed because nine cases were added covering two assignment parts that
+previously had none.

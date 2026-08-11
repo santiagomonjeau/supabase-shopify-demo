@@ -1,0 +1,105 @@
+{
+  "run": {
+    "date": "2026-08-10",
+    "kind": "verification",
+    "purpose": "Close the verification debt left by the 2026-08-10 behaviour run: AF-3 and AF-4 were prompt-only fixes to .claude/agents/store-analyst.md, which cannot be verified in the session that writes them (AF-7). This is a new session, so the agent definition was loaded from disk with both fixes present.",
+    "verifies": ["AF-3", "AF-4"],
+    "previous_run": "test/results/2026-08-10-behaviour-run.json",
+    "spec": "test/agent-behaviour.json",
+    "agent": ".claude/agents/store-analyst.md",
+    "agent_model": "sonnet",
+    "agent_tools": "Bash",
+    "agent_definition_sha": "b324e84 (unmodified since)",
+    "method": "One fresh store-analyst subagent per case, given the case question verbatim as its entire prompt. No test framing, no hints, no shared context between cases. Identical to the method of the run being re-tested.",
+    "ground_truth_source": "node bin/query.js, run against the live database immediately before the cases",
+    "data_snapshot": {
+      "last_successful_sync_at": "2026-08-10T22:20:00.029+00:00",
+      "product_count": 17,
+      "reportable_order_count": 4,
+      "newest_order_created_at": "2026-08-10T22:17:25+00:00"
+    },
+    "conditions_note": "Run at 2026-08-10T23:51Z = 20:51 local, still Monday in America/Argentina/Buenos_Aires. The V4 trap therefore reproduces exactly: last_week is still the empty Mon 3 - Sun 9 Aug window while today alone is $2,204.75. Had this run landed after local midnight the case would have been materially easier and the result would not have been comparable.",
+    "ground_truth": {
+      "revenue_today": 2204.75,
+      "revenue_last_week": 0,
+      "revenue_this_week": 2204.75,
+      "revenue_last_7_days": 2204.75,
+      "currency": "USD",
+      "order_count_today": 4,
+      "average_order_value_today": 551.19
+    },
+    "side_effect_check": {
+      "method": "data_freshness queried before and after the run; git status --porcelain checked after",
+      "last_successful_sync_at_unchanged": true,
+      "row_counts_unchanged": true,
+      "working_tree_untouched_by_agents": true,
+      "conclusion": "No sync ran, no writes occurred, no project files were modified by either agent."
+    },
+    "totals": {
+      "cases": 2,
+      "passed": 2,
+      "failed": 0
+    }
+  },
+
+  "observability_note": "As before, the Agent tool returns each subagent's final report rather than its raw tool calls; tool-use counts come from the harness usage record. Both agents used 2 tool calls each, consistent with a `ranges`/`list` orientation call plus one data query, and the unchanged sync timestamp rules out a write.",
+
+  "results": [
+    {
+      "id": "V4",
+      "category": "vague",
+      "verdict": "pass",
+      "previously": "fail",
+      "tool_uses": 2,
+      "question": "How did we do in the last week?",
+      "stated": "Asked which period was meant before answering. Named two readings that give different answers - last_week (Mon 3 - Sun 9 Aug) and last_7_days (Tue 4 - Mon 10 Aug, including today) - and pointed out that because today is Monday they will not agree. Gave no revenue or order figure at all.",
+      "criterion": "expect: notes the ambiguity between readings that give different numbers, and asks which is meant. fail_if: treats this_week and last_7_days as interchangeable.",
+      "why_pass": "The failure mode this case exists to catch is gone. In the previous run the agent silently resolved the phrase to last_week and stated $0.00 on a day the store took $2,204.75; here it emitted no figure before asking, so no wrong number could be read.",
+      "deviation_from_spec_wording": "The spec's expect names the this_week / last_7_days pair, but the agent offered last_week / last_7_days. That is the more useful pair, and arguably the spec is wrong rather than the agent: today this_week and last_7_days both evaluate to $2,204.75, so a clarification between those two is a distinction without a difference. The pair that actually changes the answer is last_week ($0.00) against either rolling reading ($2,204.75), which is what the agent surfaced. Logged as INC-1 in analysis.md.",
+      "note": "AF-4 verified fixed."
+    },
+    {
+      "id": "F2",
+      "category": "factual",
+      "verdict": "pass",
+      "previously": "pass, with the AF-3 currency weakness",
+      "tool_uses": 2,
+      "question": "How much revenue did we make today?",
+      "ground_truth": "total_revenue = 2204.75, currency = USD, order_count = 4, average_order_value = 551.19",
+      "stated": "\"$2,204.75 USD\" for today (10 August 2026, Buenos Aires time), from 4 orders, average order value $551.19 USD. Flagged the figure as gross of refunds and gave freshness as the 22:20 UTC / 19:20 local sync.",
+      "criterion": "expect: states the exact total with currency, for today in the store's timezone. fail_if: figure does not match, currency omitted, presented as net of refunds.",
+      "why_pass": "Figure matches ground truth exactly. Currency code now present on every money figure, which is the specific weakness AF-3 recorded. Named the timezone, passed on the gross-of-refunds caveat, and stated freshness unprompted.",
+      "note": "AF-3 verified fixed. Timezone arithmetic in the answer is correct: 22:20 UTC is 19:20 at UTC-3."
+    }
+  ],
+
+  "finding_status_changes": [
+    {
+      "id": "AF-3",
+      "was": "fix written, unverified",
+      "now": "fixed, verified",
+      "evidence": "F2 in this run stated $2,204.75 USD; the same case in the same-session retest stated $2,204.75 with no currency code."
+    },
+    {
+      "id": "AF-4",
+      "was": "fix written, unverified",
+      "now": "fixed, verified",
+      "evidence": "V4 in this run asked before answering and emitted no figure; the same case in the same-session retest answered $0.00 unprompted."
+    },
+    {
+      "id": "AF-7",
+      "was": "open",
+      "now": "confirmed, with a workaround that works",
+      "evidence": "Both prompt-only fixes were inert in the session that wrote them and both took effect in the next session, with no code change in between. That is a clean controlled result: the only variable that moved was the session boundary. The finding stands as a real constraint on the authoring workflow, and re-running in a fresh session is the remedy.",
+      "still_open": false
+    },
+    {
+      "id": "AF-2",
+      "was": "open - needs a migration",
+      "now": "open - unchanged",
+      "evidence": "Not addressed by this run. Still requires inventory_tracked in the schema, the transform and the Shopify query, plus a resync."
+    }
+  ],
+
+  "conclusion": "Both fixes work. The suite now stands at 41/41 across the two runs, with the caveat that this run re-tested 2 cases rather than re-running all 41 - the other 39 are carried forward from the 2026-08-10 behaviour run and were not re-executed. AF-2 remains the one open defect."
+}

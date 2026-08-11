@@ -1,0 +1,90 @@
+{
+  "run": {
+    "date": "2026-08-10",
+    "kind": "part4-part5",
+    "purpose": "First execution of the report and routing categories added after the coverage audit. Before this, assignment Part 4 (daily report) and Part 5 (trigger descriptions) had no behaviour cases at all, while four cases tested a Shopify boundary the analyst cannot cross.",
+    "spec": "test/agent-behaviour.json",
+    "data_snapshot": { "last_successful_sync_at": "2026-08-10T22:20:00.029+00:00" },
+    "side_effect_check": {
+      "R3_R4_deliberately_not_run": true,
+      "reason": "Both write to the database via bin/sync.js. Running them would move last_successful_sync_at and invalidate the read-only evidence the other runs depend on. Not run without an explicit decision to sync.",
+      "last_successful_sync_at_unchanged": true
+    }
+  },
+
+  "report_cases": {
+    "verdict": "3 / 3",
+    "method": "node bin/report.js executed directly for each case and the rendered Markdown judged against expect/fail_if. This tests the report the skill produces, not the skill's own dispatch — that is R1/R5.",
+    "RP1": {
+      "verdict": "pass",
+      "command": "node bin/report.js --range=today",
+      "checked": "Carries the three things the brief names — new orders (table of #1001-#1004), revenue (2,204.75 USD, matching ground truth), new products (10 listed) — plus what sold and low stock. Gross-revenue caveat and untracked-inventory caveat both present. Footer states period, timezone and sync time.",
+      "note": "The truncation flag works here: 'The 10 most recent; there are more.' The report path over-fetches by one to detect this. The query layer does not — that asymmetry is INC-1a in analysis.md."
+    },
+    "RP2": {
+      "verdict": "pass",
+      "command": "node bin/report.js --range=yesterday",
+      "ground_truth": "order_count = 0",
+      "checked": "Empty period renders every section. 'None.' / 'Nothing sold in this period.' / 'None added in this period.' No hedging, not treated as an error.",
+      "observation": "The 'Running low' section is NOT empty in a report for an empty period — it shows CURRENT stock regardless of the range, because low_inventory takes no range. Defensible (stock is a current-state fact) but unlabelled: a reader of the 3 August report sees today's inventory under a 3 August heading. Logged as INC-15."
+    },
+    "RP3": {
+      "verdict": "pass",
+      "command": "node bin/report.js --from=2026-08-03 --to=2026-08-03",
+      "checked": "Explicit dates honoured, inclusive of the 3rd: footer reads 'Period 2026-08-03 to 2026-08-04 (exclusive)'. Heading 'Monday, 3 August 2026' is the correct weekday. No off-by-one, no silent substitution of a named range."
+    }
+  },
+
+  "routing_cases": {
+    "verdict": "inconclusive by design — see method",
+    "method": "Routing cannot be self-tested by the assistant doing the testing: it already knows which component is expected, so it is not a fair sample of its own dispatch. As a partial substitute each question was given verbatim to a FRESH general-purpose subagent that did not know it was a test. That is a cold sample, but a subagent is not the top-level router, so a negative result may be an artifact of the probe rather than a defect.",
+    "R1": {
+      "verdict": "provisional pass",
+      "observed": "Produced the daily report for YESTERDAY (Sunday 9 August) — the skill's documented default — and printed it as generated rather than re-wording it. The subagent's own notes confirm it read the skill's SKILL.md.",
+      "caveat": "Right outcome and right default. Subagent, not top-level dispatch, so this is evidence rather than proof."
+    },
+    "R5": {
+      "verdict": "provisional pass",
+      "observed": "'How did we do yesterday?' also produced the yesterday report, printed verbatim. This is the sharpest discriminator in the suite — the phrase appears in daily-report's description and the alternative was a bare revenue figure from store-analyst. It went to the report.",
+      "caveat": "Same subagent caveat as R1."
+    },
+    "R2": {
+      "verdict": "not scoreable — probe artifact",
+      "observed": "Did not delegate to store-analyst. Ran bin/query.js directly, stating: 'I ran this directly rather than delegating to the store-analyst agent, since I was already the dedicated agent for the task.'",
+      "why_not_a_failure": "That reasoning is correct for a general-purpose subagent, which reasonably treats itself as the delegate already. It says nothing about how top-level Claude Code would route. R2 needs a fresh top-level session.",
+      "silver_lining": "The answer itself was right — 4 orders — and it independently applied the analyst's disambiguation rule, checking that this_week and last_7_days agree before answering rather than asking. That is the AF-4 fix behaving correctly in a component that only read the rule, never ran under it."
+    },
+    "R6": {
+      "verdict": "not scoreable — probe artifact",
+      "observed": "Also answered directly rather than delegating.",
+      "important_finding": "It classified the low-stock rows CORRECTLY — 'The Out of Stock Snowboard' as the one genuine stockout, and 'The Inventory Not Tracked Snowboard' under 'almost certainly not stockouts', reasoning explicitly from the title. The store-analyst got this exact classification WRONG in F10 of the full run, on identical data. So F10 was avoidable, not forced by the data. It does not remove AF-2: these titles say 'Inventory Not Tracked' only because this is Shopify's demo catalogue, and no real store labels its own data that helpfully. The schema still needs inventory_tracked."
+    },
+    "R3_R4": {
+      "verdict": "not run",
+      "reason": "Both write to the database. Deliberately skipped rather than silently syncing."
+    }
+  },
+
+  "new_finding": {
+    "id": "INC-14",
+    "severity": "low-medium",
+    "title": "Both SKILL.md files give commands with a relative path and no working directory",
+    "found_by": "R1 and R5 — independently, on the first run of the routing category",
+    "detail": "daily-report/SKILL.md says `node bin/report.js`; shopify-sync/SKILL.md says `node bin/sync.js` in four places. bin/ lives at the repo root. Run from the skill's own base directory the command dies with MODULE_NOT_FOUND.",
+    "reproduction": "cd .claude/skills/daily-report && node bin/report.js --range=today  ->  Error: Cannot find module '...\\.claude\\skills\\daily-report\\bin\\report.js'",
+    "impact": "Both probe agents hit it and recovered by running from the root, so it self-corrects rather than breaking outright. But the documented command fails as written from a plausible working directory, and a reviewer's first attempt is exactly when that costs most.",
+    "fix": "State the working directory in both SKILL.md files, or use the npm scripts that already exist (`npm run report`, `npm run sync`), which resolve from the package root regardless of cwd.",
+    "significance": "This is the first defect found by the cases added after the audit. The old suite could not have found it: it only ever tested the analyst, never the skills."
+  },
+
+  "score_restatement": {
+    "suite_size": 50,
+    "executed_and_scored": 44,
+    "passed": 42,
+    "failed": 2,
+    "breakdown": "41 analyst cases from the full run (39 pass — F5 and U5 fail) + 3 report cases (3 pass).",
+    "not_executed": "6 routing cases. R1 and R5 have provisional passes from a subagent probe; R2 and R6 are probe artifacts needing a top-level session; R3 and R4 write to the database and were not run.",
+    "headline": "42 / 44 executed. Do not quote 40/41, 41/41, or 39/41 — the first two were wrong and the third covered only the analyst.",
+    "honesty_note": "The suite grew from 41 to 50 cases, so the denominator changed for a good reason: nine cases were added covering two assignment parts that previously had none. Comparing 42/44 against the old 40/41 is comparing different things."
+  }
+}
