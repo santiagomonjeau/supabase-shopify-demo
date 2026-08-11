@@ -43,12 +43,14 @@ test('ranges are half-open so midnight is never double counted', () => {
   assert.ok(today.from >= yesterday.to);
 });
 
-test('this_week starts on Monday', () => {
-  // 2026-08-10 is a Monday.
+test('this_week starts on Monday and stops at today', () => {
+  // 2026-08-10 is a Monday: this_week is just that one day so far.
   const monday = resolveRange('this_week', BA, new Date('2026-08-10T15:00:00Z'));
   assert.equal(monday.from_local_date, '2026-08-10');
+  assert.equal(monday.to_local_date_exclusive, '2026-08-11', 'asked on Monday, this_week is only today');
 
-  // 2026-08-16 is the following Sunday — still the same week.
+  // 2026-08-16 is the following Sunday — still the same week, and by Sunday
+  // the week-so-far has caught up with the full calendar week.
   const sunday = resolveRange('this_week', BA, new Date('2026-08-16T15:00:00Z'));
   assert.equal(sunday.from_local_date, '2026-08-10', 'Sunday belongs to the week that began Monday');
   assert.equal(sunday.to_local_date_exclusive, '2026-08-17');
@@ -148,8 +150,10 @@ test('a day compares against the day before, a week against the week before', ()
   assert.equal(before.from_local_date, '2026-08-10');
   assert.equal(before.to_local_date_exclusive, '2026-08-11');
 
+  // this_week on a Tuesday is Monday+Tuesday (2 days), so the comparable
+  // "before" window is the same two weekdays last week, not the full week.
   const week = previousRange(resolveRange('this_week', BA, now), BA);
-  assert.equal(week.from_local_date, '2026-08-03', 'the preceding Monday');
+  assert.equal(week.from_local_date, '2026-08-08', 'the same two weekdays, one week back');
   assert.equal(week.to_local_date_exclusive, '2026-08-10');
 });
 

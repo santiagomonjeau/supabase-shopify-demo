@@ -147,7 +147,54 @@ create table if not exists public.sync_runs (
   error_message     text
 );
 
+-- Soft-delete bookkeeping. Only a full sync ever sets these, so a run with
+-- `full_sync = false` and a non-zero delete count would be a bug.
+alter table public.sync_runs add column if not exists full_sync boolean not null default false;
+alter table public.sync_runs add column if not exists records_soft_deleted integer not null default 0;
+alter table public.sync_runs add column if not exists records_restored integer not null default 0;
+
+comment on column public.sync_runs.full_sync is
+  'True when the run fetched everything. Only a full run may soft-delete, because an incremental run legitimately does not see most records.';
+
 create index if not exists sync_runs_started_at_idx on public.sync_runs (started_at desc);
+
+-- ============================================================================
+--  Soft deletes
+--
+--  The sync is upsert-only, so without this a record deleted in Shopify would
+--  live in the warehouse forever and "how many products do we have" would drift
+--  away from reality.
+--
+--  Hard-deleting is not the answer: an order row is history, and its line items
+--  are what past revenue was made of. So records are marked, not removed.
+--  `deleted_at` means "Shopify no longer returns this", not "this never
+--  happened" -- past revenue figures stay intact and reproducible.
+--
+--  Only a FULL sync may set this. An incremental sync legitimately does not see
+--  most records, so applying the same rule there would mark the entire
+--  catalogue deleted. See src/supabase.js softDeleteStale() and bin/sync.js.
+-- ============================================================================
+
+alter table public.products         add column if not exists deleted_at timestamptz;
+alter table public.product_variants add column if not exists deleted_at timestamptz;
+alter table public.orders           add column if not exists deleted_at timestamptz;
+alter table public.order_line_items add column if not exists deleted_at timestamptz;
+
+comment on column public.products.deleted_at is
+  'Set by a full sync when Shopify stopped returning this record. NULL means live. Rows are never hard-deleted, so history stays reproducible.';
+comment on column public.orders.deleted_at is
+  'Set by a full sync when Shopify stopped returning this order. Distinct from cancelled_at, which is a Shopify business state.';
+
+-- Partial indexes: every general query filters on `deleted_at is null`, so the
+-- index only needs to cover live rows.
+create index if not exists products_live_idx
+  on public.products (created_at desc) where deleted_at is null;
+create index if not exists product_variants_live_idx
+  on public.product_variants (product_shopify_id) where deleted_at is null;
+create index if not exists orders_live_idx
+  on public.orders (created_at desc) where deleted_at is null;
+create index if not exists order_line_items_live_idx
+  on public.order_line_items (order_shopify_id) where deleted_at is null;
 
 -- ============================================================================
 --  Views -- the only place business definitions live
@@ -161,7 +208,8 @@ create or replace view public.reportable_orders
   select *
   from public.orders
   where test = false
-    and cancelled_at is null;
+    and cancelled_at is null
+    and deleted_at is null;
 
 comment on view public.reportable_orders is
   'Canonical order set: excludes test-gateway and cancelled orders. Every count and revenue figure must read this view so answers cannot disagree.';
@@ -172,7 +220,8 @@ create or replace view public.data_freshness
   select
     (select max(finished_at) from public.sync_runs where status = 'success')
       as last_successful_sync_at,
-    (select count(*) from public.products)            as product_count,
+    (select count(*) from public.products where deleted_at is null) as product_count,
+    (select count(*) from public.products where deleted_at is not null) as deleted_product_count,
     (select count(*) from public.reportable_orders)   as reportable_order_count,
     (select max(created_at) from public.reportable_orders)
       as newest_order_created_at;

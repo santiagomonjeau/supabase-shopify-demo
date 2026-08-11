@@ -37,6 +37,29 @@ function round2(n) {
   return Math.round(n * 100) / 100;
 }
 
+/**
+ * A base table, with soft-deleted rows already excluded.
+ *
+ * Every general query must go through this. Records Shopify no longer returns
+ * are marked `deleted_at` rather than removed, so without the filter a deleted
+ * product would still be counted and "how many products do we have" would be
+ * wrong in the direction nobody checks.
+ *
+ * It returns the builder, so `.gte()`, `.order()` and `.limit()` still chain.
+ *
+ * `reportable_orders` needs no wrapper -- the view already filters deleted rows
+ * alongside test and cancelled ones, which is why order queries read the view.
+ *
+ * The one deliberate exception is `order_lookup`: asked for a specific order by
+ * name, answering "no such order" when the row is right there would be worse
+ * than reporting it and saying it is gone. See the guard in
+ * test/soft-delete.test.js, which fails if any other query reads a base table
+ * directly.
+ */
+function live(table, columns) {
+  return readClient().from(table).select(columns).is('deleted_at', null);
+}
+
 /** Reportable orders inside a range. The one way any query reaches order rows. */
 function ordersIn(range, columns) {
   return selectAll(() =>
@@ -51,7 +74,7 @@ function ordersIn(range, columns) {
 /** Line items belonging to a set of order ids. Filtered here, not in the agent. */
 async function lineItemsFor(orderIds, columns) {
   if (orderIds.size === 0) return [];
-  const items = await selectAll(() => readClient().from('order_line_items').select(columns));
+  const items = await selectAll(() => live('order_line_items', columns));
   return items.filter((item) => orderIds.has(item.order_shopify_id));
 }
 
@@ -198,9 +221,10 @@ export const QUERIES = {
     answers: ['what products did we add this week?', 'any new products today?'],
     params: { range: 'required', limit: 'optional' },
     async run({ range, limit = 100 }) {
-      const { data, error } = await readClient()
-        .from('products')
-        .select('title,handle,status,vendor,product_type,total_inventory,created_at')
+      const { data, error } = await live(
+        'products',
+        'title,handle,status,vendor,product_type,total_inventory,created_at'
+      )
         .gte('created_at', range.from)
         .lt('created_at', range.to)
         .order('created_at', { ascending: false })
@@ -226,9 +250,7 @@ export const QUERIES = {
 
       const orderIds = new Set(orders.map((o) => o.shopify_id));
       const items = await selectAll(() =>
-        readClient()
-          .from('order_line_items')
-          .select('order_shopify_id,product_shopify_id,title,quantity,unit_price,total_discount')
+        live('order_line_items', 'order_shopify_id,product_shopify_id,title,quantity,unit_price,total_discount')
       );
 
       const byProduct = new Map();
@@ -261,7 +283,7 @@ export const QUERIES = {
     params: {},
     async run() {
       const products = await selectAll(() =>
-        readClient().from('products').select('status,total_inventory')
+        live('products', 'status,total_inventory')
       );
 
       const byStatus = {};
@@ -284,21 +306,42 @@ export const QUERIES = {
         ? String(order_name).trim()
         : `#${String(order_name).trim()}`;
 
+      // Deliberately reads the base table, not `live()`. Asked for one specific
+      // order by name, "no such order" would be a worse answer than "here it is,
+      // and Shopify no longer has it". `deleted_at` is selected so the agent can
+      // say which of the two it is instead of implying the order is current.
       const { data: orders, error } = await readClient()
         .from('orders')
-        .select('shopify_id,name,created_at,total_price,currency,financial_status,fulfillment_status,test,cancelled_at')
+        .select(
+          'shopify_id,name,created_at,total_price,currency,financial_status,fulfillment_status,test,cancelled_at,deleted_at'
+        )
         .eq('name', name)
         .limit(1);
       if (error) throw new Error(error.message);
       if (orders.length === 0) return { rows: [] };
 
       const order = orders[0];
-      const { data: items } = await readClient()
-        .from('order_line_items')
-        .select('title,sku,quantity,unit_price,total_discount')
+      // Line items are read live: if the order itself is deleted its items are
+      // too, and the note below carries that fact.
+      const { data: items } = await live('order_line_items', 'title,sku,quantity,unit_price,total_discount')
         .eq('order_shopify_id', order.shopify_id);
 
-      return { rows: [{ ...order, line_items: items ?? [] }] };
+      return {
+        rows: [
+          {
+            ...order,
+            line_items: items ?? [],
+            ...(order.deleted_at
+              ? {
+                  no_longer_in_shopify: true,
+                  caveat:
+                    `This order was removed from Shopify (noticed ${order.deleted_at}). It is kept ` +
+                    `for history and is excluded from every count and revenue figure.`,
+                }
+              : {}),
+          },
+        ],
+      };
     },
   },
 
@@ -310,9 +353,10 @@ export const QUERIES = {
       // Embed the parent product's title. Without it the only identifier is
       // product_shopify_id, which is a Shopify gid — useless to the person
       // asking, who wants to know which product to reorder.
-      const { data, error } = await readClient()
-        .from('product_variants')
-        .select('title,sku,inventory_quantity,price,product_shopify_id,product:products(title,status)')
+      const { data, error } = await live(
+        'product_variants',
+        'title,sku,inventory_quantity,price,product_shopify_id,product:products(title,status)'
+      )
         .lte('inventory_quantity', threshold)
         .order('inventory_quantity', { ascending: true })
         .limit(100);
@@ -697,7 +741,7 @@ export const QUERIES = {
     params: { range: 'optional', limit: 'optional' },
     async run({ range, limit = 100 }) {
       const products = await selectAll(() =>
-        readClient().from('products').select('shopify_id,title,status,vendor,product_type,total_inventory,created_at')
+        live('products', 'shopify_id,title,status,vendor,product_type,total_inventory,created_at')
       );
       const orders = await ordersIn(range, 'shopify_id');
       const sold = new Set(
@@ -734,9 +778,7 @@ export const QUERIES = {
     params: {},
     async run() {
       const variants = await selectAll(() =>
-        readClient()
-          .from('product_variants')
-          .select('price,inventory_quantity,product_shopify_id,product:products(status)')
+        live('product_variants', 'price,inventory_quantity,product_shopify_id,product:products(status)')
       );
 
       const byStatus = new Map();
@@ -795,7 +837,7 @@ export const QUERIES = {
       }
 
       const products = await selectAll(() =>
-        readClient().from('products').select('vendor,product_type,status,total_inventory')
+        live('products', 'vendor,product_type,status,total_inventory')
       );
 
       const groups = new Map();

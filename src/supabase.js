@@ -150,3 +150,123 @@ export async function lastSuccessfulSyncAt(client = writeClient()) {
   if (error) return null;
   return data?.finished_at ?? null;
 }
+
+// ============================================================================
+//  Soft deletes
+// ============================================================================
+
+/**
+ * How a full sync decides a record is gone: it was not written during this run.
+ *
+ * Every upsert stamps `synced_at`, so after a full sync any row still carrying a
+ * timestamp older than the run's start was not returned by Shopify. That beats
+ * collecting every id seen and sending a `NOT IN (...)` list, which would be an
+ * enormous URL and would fall over at any real catalogue size.
+ *
+ * Children first, so a partial failure never leaves a live line item hanging off
+ * a deleted order.
+ */
+export const SOFT_DELETE_TABLES = ['order_line_items', 'orders', 'product_variants', 'products'];
+
+/**
+ * Refuse to mass-delete without an explicit override.
+ *
+ * A full sync that *succeeds* but returns little or nothing -- a revoked scope, a
+ * Shopify incident, a filter typo -- would otherwise mark the whole warehouse
+ * deleted and send every figure silently to zero. Losing most of the catalogue
+ * at once is far more likely to be a broken sync than a real event, so it stops
+ * and asks. Pure and exported so the threshold is unit-tested, not trusted.
+ */
+export const MASS_DELETE_RATIO = 0.5;
+export const MASS_DELETE_FLOOR = 5;
+
+export function isMassDelete(
+  staleCount,
+  liveCount,
+  { ratio = MASS_DELETE_RATIO, floor = MASS_DELETE_FLOOR } = {}
+) {
+  if (staleCount === 0) return false;
+  // Below the floor the ratio means nothing -- 1 of 2 rows is not a red flag.
+  if (liveCount < floor) return false;
+  return staleCount / liveCount > ratio;
+}
+
+async function countRows(table, build, client) {
+  const { count, error } = await build(
+    client.from(table).select('shopify_id', { count: 'exact', head: true })
+  );
+  if (error) {
+    throw new SupabaseError(`Could not count "${table}": ${error.message}`, { table, cause: error });
+  }
+  return count ?? 0;
+}
+
+/** How many rows are currently marked deleted. Used to measure restores. */
+export async function countSoftDeleted(client = writeClient()) {
+  let total = 0;
+  for (const table of SOFT_DELETE_TABLES) {
+    total += await countRows(table, (q) => q.not('deleted_at', 'is', null), client);
+  }
+  return total;
+}
+
+/**
+ * Mark rows that a full sync did not touch as deleted.
+ *
+ * MUST only be called after a *successful, full* sync. An incremental run does
+ * not see most records, so the same rule there would mark the entire catalogue
+ * gone. Rows are never removed: past orders and their line items stay queryable,
+ * so historical revenue remains reproducible.
+ */
+export async function softDeleteStale(
+  watermarkIso,
+  { client = writeClient(), allowMassDelete = false } = {}
+) {
+  const deletedAt = new Date().toISOString();
+  const byTable = [];
+  let total = 0;
+
+  for (const table of SOFT_DELETE_TABLES) {
+    const live = await countRows(table, (q) => q.is('deleted_at', null), client);
+    const stale = await countRows(
+      table,
+      (q) => q.is('deleted_at', null).lt('synced_at', watermarkIso),
+      client
+    );
+
+    if (stale === 0) {
+      byTable.push({ table, deleted: 0 });
+      continue;
+    }
+
+    if (!allowMassDelete && isMassDelete(stale, live)) {
+      throw new SupabaseError(
+        `Refusing to soft-delete ${stale} of ${live} live rows in "${table}" ` +
+          `(over ${Math.round(MASS_DELETE_RATIO * 100)}%).\n` +
+          `A full sync that comes back nearly empty is far more likely to be a broken ` +
+          `sync than a real mass deletion in Shopify — check the store and the app's ` +
+          `scopes first.\n` +
+          `If this really is correct, re-run with --allow-mass-delete.`,
+        { table }
+      );
+    }
+
+    const { error, count } = await client
+      .from(table)
+      .update({ deleted_at: deletedAt }, { count: 'exact' })
+      .is('deleted_at', null)
+      .lt('synced_at', watermarkIso);
+
+    if (error) {
+      throw new SupabaseError(
+        `Could not soft-delete stale rows in "${table}": ${error.message}`,
+        { table, cause: error }
+      );
+    }
+
+    byTable.push({ table, deleted: count ?? stale });
+    total += count ?? stale;
+  }
+
+  return { total, byTable, deleted_at: deletedAt };
+}

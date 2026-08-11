@@ -105,6 +105,9 @@ export function formatDate({ year, month, day }) {
  * last second of the day, both of which produce off-by-one answers.
  *
  * Weeks start Monday. That is a real choice, not a default -- see QUESTIONS.md.
+ * `this_week` also stops at today, not the end of the calendar week: the rest
+ * of the week has not happened yet, so it cannot be revenue. Asked on a
+ * Monday, `this_week` is just that one day.
  */
 export const RANGE_NAMES = [
   'today',
@@ -142,9 +145,11 @@ export function resolveRange(name, timeZone, now = new Date()) {
       return dayRange(addDays(today, -1), 1);
 
     case 'this_week': {
-      // Monday-start: weekday 0 (Sunday) is 6 days into the week.
+      // Monday-start, Monday through today inclusive -- never the rest of the
+      // week, which has not happened yet. Asked on a Monday, this is just
+      // today. Weekday 0 (Sunday) is 6 days into the week.
       const back = (today.weekday + 6) % 7;
-      return dayRange(addDays(today, -back), 7);
+      return dayRange(addDays(today, -back), back + 1);
     }
 
     case 'last_week': {

@@ -88,6 +88,9 @@ export function toProductRow(node) {
     updated_at: timestamp(node.updatedAt, { field: 'product.updatedAt' }),
     published_at: timestamp(node.publishedAt, { field: 'product.publishedAt' }),
     synced_at: new Date().toISOString(),
+    // Clearing this restores a record that Shopify returns again after a full
+    // sync marked it deleted. Without it the row would stay invisible forever.
+    deleted_at: null,
   };
 }
 
@@ -104,6 +107,9 @@ export function toVariantRows(node) {
     created_at: timestamp(v.createdAt, { field: 'variant.createdAt' }),
     updated_at: timestamp(v.updatedAt, { field: 'variant.updatedAt' }),
     synced_at: new Date().toISOString(),
+    // Clearing this restores a record that Shopify returns again after a full
+    // sync marked it deleted. Without it the row would stay invisible forever.
+    deleted_at: null,
   }));
 }
 
@@ -133,6 +139,9 @@ export function toOrderRow(node) {
     updated_at: timestamp(node.updatedAt, { field: 'order.updatedAt' }),
     cancelled_at: timestamp(node.cancelledAt, { field: 'order.cancelledAt' }),
     synced_at: new Date().toISOString(),
+    // Clearing this restores a record that Shopify returns again after a full
+    // sync marked it deleted. Without it the row would stay invisible forever.
+    deleted_at: null,
   };
 }
 
@@ -148,6 +157,9 @@ export function toLineItemRows(node) {
     unit_price: shopAmount(li.originalUnitPriceSet),
     total_discount: shopAmount(li.totalDiscountSet),
     synced_at: new Date().toISOString(),
+    // Clearing this restores a record that Shopify returns again after a full
+    // sync marked it deleted. Without it the row would stay invisible forever.
+    deleted_at: null,
   }));
 }
 

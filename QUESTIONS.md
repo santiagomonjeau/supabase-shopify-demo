@@ -40,13 +40,18 @@ they are in.
 
 ---
 
-### 3. What does "this week" mean?
+### 3. What does "this week" mean? — Resolved
 
-**Chosen:** calendar week, Monday-to-now, evaluated in `REPORT_TIMEZONE`.
+**Chosen:** Monday-start, and stops at today — never the rest of the calendar
+week, which has not happened yet. So `this_week` runs from the most recent
+Monday (inclusive) through today (inclusive), evaluated in `REPORT_TIMEZONE`.
+Asked on a Monday, "this week" is just that one day. `last_week` is unaffected
+and still means the full preceding Monday-to-Sunday.
 
-**Question:** Monday-start or Sunday-start? And is "this week" the calendar week
-or a rolling 7 days? These give different numbers on most days of the week, and
-it is the kind of discrepancy that makes someone distrust the whole system.
+This was already the documented behaviour (`store-analyst.md`, `README.md`)
+but `src/dates.js` had implemented a fixed 7-day Monday-to-Sunday window
+instead, which silently counted days that had not happened yet. Fixed in
+`src/dates.js`'s `this_week` case; `test/dates.test.js` updated to match.
 
 ---
 
@@ -73,22 +78,35 @@ production and I would rather name it than have it look like an oversight.
 
 ---
 
-### 6. Deleted records never disappear
+### 6. Deleted records — RESOLVED: soft delete on full syncs
 
-**Chosen:** the sync is upsert-only. Nothing is ever removed from Supabase.
+**Was:** the sync was upsert-only, so a product deleted in Shopify lived on in
+the warehouse forever and "how many products do we have" drifted away from
+reality.
 
-**The consequence:** delete a product in Shopify and it lives on in the
-warehouse forever, so "how many products do we have" drifts away from reality
-over time. Same for cancelled-then-deleted orders.
+**Now implemented.** A record Shopify no longer returns gets `deleted_at` set
+and disappears from every general query. The row itself is never removed, so
+past revenue stays reproducible — a deleted product does not retroactively
+change what last month's orders were made of.
 
-**Why I left it:** every fix has a real cost. Hard-deleting rows destroys the
-history that makes the warehouse useful. Soft-deleting (a `deleted_at` column
-set when a full sync no longer sees a record) is the usual answer, but it is
-only sound after a *full* sync — an incremental run legitimately does not see
-most records, and would mark the entire catalogue deleted.
+Three constraints made this less trivial than it looks:
 
-**Question:** do you want soft deletes on full syncs, or is upsert-only the
-right trade for this system?
+- **Only a full sync may delete.** An incremental run does not see most records,
+  so the same rule there would mark the entire catalogue gone.
+- **Only after the run succeeds.** A sync that failed halfway has an incomplete
+  picture of what Shopify still holds.
+- **A mass deletion is refused.** If over half a table would be marked deleted,
+  the sync stops. A full sync that succeeds but comes back nearly empty — a
+  revoked scope, a Shopify incident — is far more likely to be a broken sync
+  than a real event, and it would send every figure silently to zero.
+  `--allow-mass-delete` overrides it when the loss is genuine.
+
+Records that reappear in Shopify are restored automatically, because every
+upsert clears `deleted_at`.
+
+**Still open — retention.** Soft-deleted rows accumulate forever. Do you want a
+purge after some period (say, deleted for more than a year), or is keeping them
+indefinitely correct for an audit trail?
 
 ---
 
