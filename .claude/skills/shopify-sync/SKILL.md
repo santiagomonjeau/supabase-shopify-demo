@@ -42,12 +42,43 @@ needs to worry about running this "too many times".
 
 Reach for the full sync when something is actually suspect — a record that
 should exist doesn't, or counts look wrong. An incremental run only sees what
-Shopify marks as changed, so it cannot repair a gap it never hears about.
+Shopify marks as changed, so it cannot repair a gap it never hears about. The
+daily report also asks for a full run at the start of the day.
+
+## Deletes
+
+**Only a full sync deletes, and it never deletes for real.** After a full run
+finishes cleanly, any record Shopify stopped returning is stamped with
+`deleted_at`. It vanishes from normal queries but stays in the table, so past
+orders and past revenue still add up the same way they did yesterday. A record
+that reappears in a later sync is restored automatically.
+
+An incremental or `--since=` run never deletes anything: it only sees what
+Shopify says has changed, so "not returned" tells it nothing. Neither does
+`--dry-run`, which writes nothing at all. A full run that fails partway also
+skips deleting, because a half-finished run does not know what Shopify still
+holds.
+
+**If it refuses to delete, do not override it.** When more than half of a
+table's live rows would be marked deleted at once, the sync stops with a message
+naming the table and the counts. A full sync that succeeds but comes back nearly
+empty is almost always a broken sync — a revoked scope, a Shopify incident —
+rather than a real mass deletion. Report the refusal, say the database is
+unchanged, and suggest checking the store and the app's scopes. `--allow-mass-delete`
+exists for the case where the wipe is genuinely real, and it is the user's call
+to make, not yours: never add that flag on your own initiative.
 
 ## Reading the result
 
 It prints counts of products, variants, orders and line items written, then
 "Sync complete." Report those numbers as given.
+
+**Repeat the deletion lines.** A full run adds a per-table breakdown of what was
+marked deleted, and a count of anything restored. Pass both on — a product
+leaving the catalogue changes what later reports say, and someone should know it
+happened rather than discover it as a number that quietly moved. When a full run
+prints "nothing deleted", that is worth a word too: it means Shopify still has
+every record the database holds.
 
 **Rejected records matter.** If the output ends with "N record(s) could not be
 cleaned and were skipped", say so plainly and repeat the reasons. Those records
@@ -70,8 +101,8 @@ time they are working from. There is nothing else to run.
 - **It never writes to Shopify.** The Shopify token is read-only in practice and
   this is a one-way pull. Nothing here can change a product, an order, or
   anything else in the store.
-- **It cannot delete.** The sync is upsert-only, so a product deleted in Shopify
-  stays in the database. That is a deliberate trade — see `QUESTIONS.md`.
+- **It never hard-deletes.** Records Shopify has dropped are marked deleted, not
+  removed — see "Deletes" above. Nothing here can erase a row.
 - **It only reaches back 60 days for orders**, which is the Shopify Admin API
   limit without the `read_all_orders` scope.
 

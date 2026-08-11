@@ -29,6 +29,50 @@ in the wrong directory; `cd` to the project root and run it again unchanged.
 Print what it returns. It is finished Markdown, written to be read by someone
 non-technical, and every figure in it came from a whitelisted database query.
 
+## First, check today's sync
+
+**Always do this before building the report.** The report reads a snapshot, so
+a report built on yesterday's snapshot is yesterday's report wearing today's
+date.
+
+```
+node bin/query.js data_freshness
+node bin/query.js ranges
+```
+
+The first returns `rows[0].last_successful_sync_at` as a UTC timestamp — or
+`null`, with a `note`, if the freshness view could not be read. The second
+returns the store's timezone and what `today` resolves to — `ranges.today.from`
+is midnight this morning in that timezone, expressed in UTC. Compare the two:
+
+**If `last_successful_sync_at` is missing, or earlier than `ranges.today.from`,
+there has been no sync today.** Run a **full** sync before the report, using the
+**shopify-sync** skill:
+
+```
+node bin/sync.js
+```
+
+Full, not `--incremental`: the report is the one place where a silently missed
+record becomes a number someone acts on, so start the day from everything
+Shopify has rather than from what it says has changed. Say that you are syncing
+first and why. If the sync fails or skips records, follow the shopify-sync
+skill's rules — report it, and do not present the older figures as current.
+
+**If `last_successful_sync_at` falls on today, stop and ask.** Convert it to the
+store's timezone and put the question to the user, for example:
+
+> The last sync was today at 08:14 (America/Argentina/Buenos_Aires). Shall I
+> run the daily report on that data, or sync again first?
+
+Wait for the answer. Run the report on the existing data if they say go ahead,
+or run the full sync above first if they would rather have it fresh. This is the
+one question worth pausing for — a same-day sync is usually good enough, but
+only the person asking knows whether an order from the last hour matters.
+
+Do not ask this twice in a conversation. Once they have answered, the answer
+stands for any further reports in the same session unless the day rolls over.
+
 ## Which period
 
 Default to `--range=yesterday` when someone asks for "the daily report" or "the
@@ -80,9 +124,10 @@ acting on stale figures needs to know before the numbers, not after.
 
 ## What this cannot do
 
-- **It cannot refresh the data.** The report reads the synced snapshot. If
-  someone needs this minute's truth, `npm run sync` has to be run first, and
-  that is a separate tool.
+- **It cannot refresh the data itself.** `bin/report.js` only reads the synced
+  snapshot; nothing in it writes. Freshness is handled before the report is
+  built, by the sync check above, and the sync itself belongs to the
+  **shopify-sync** skill.
 - **It cannot compare periods.** There is no "up 12% on last week" in the
   output, and you should not work one out. Run the report twice for two periods
   and let the reader compare.
