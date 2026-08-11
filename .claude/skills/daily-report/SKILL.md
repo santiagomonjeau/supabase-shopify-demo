@@ -33,7 +33,8 @@ non-technical, and every figure in it came from a whitelisted database query.
 
 **Always do this before building the report.** The report reads a snapshot, so
 a report built on yesterday's snapshot is yesterday's report wearing today's
-date.
+date. Settle the period first — see "Which period" below — because whether the
+snapshot is good enough depends on what you are reporting on.
 
 ```
 node bin/query.js data_freshness
@@ -42,8 +43,16 @@ node bin/query.js ranges
 
 The first returns `rows[0].last_successful_sync_at` as a UTC timestamp — or
 `null`, with a `note`, if the freshness view could not be read. The second
-returns the store's timezone and what `today` resolves to — `ranges.today.from`
-is midnight this morning in that timezone, expressed in UTC. Compare the two:
+returns the store's timezone and every named range resolved to UTC bounds:
+`ranges.today.from` is midnight this morning, and `ranges.<range>.to` is the end
+of whatever period you are about to report on. Two comparisons follow from
+those:
+
+| Sync time | What to do |
+|---|---|
+| missing, or before `ranges.today.from` | full sync first, then report |
+| after the period's `to` | report, naming the sync |
+| today but before the period's `to` | ask before reporting |
 
 **If `last_successful_sync_at` is missing, or earlier than `ranges.today.from`,
 there has been no sync today.** Run a **full** sync before the report, using the
@@ -59,16 +68,31 @@ Shopify has rather than from what it says has changed. Say that you are syncing
 first and why. If the sync fails or skips records, follow the shopify-sync
 skill's rules — report it, and do not present the older figures as current.
 
-**If `last_successful_sync_at` falls on today, stop and ask.** Convert it to the
-store's timezone and put the question to the user, for example:
+**If there is a sync from today, one more comparison decides whether to ask.**
+A sync only matters if it is late enough to have seen the whole period being
+reported. Compare it to the *end* of that period — `to` on the range you are
+about to use, from the same `ranges` output:
 
-> The last sync was today at 08:14 (America/Argentina/Buenos_Aires). Shall I
-> run the daily report on that data, or sync again first?
+**Sync is later than the period's `to` → just run the report.** Nothing that
+happens now can change a period that had already closed when the sync ran, so
+there is nothing to ask about. This is the ordinary morning case: the 06:00
+scheduled sync closes over yesterday, and `--range=yesterday` ends at midnight.
+Say which sync the figures come from and carry on:
 
-Wait for the answer. Run the report on the existing data if they say go ahead,
-or run the full sync above first if they would rather have it fresh. This is the
-one question worth pausing for — a same-day sync is usually good enough, but
-only the person asking knows whether an order from the last hour matters.
+> Reading the sync from today at 06:00 (America/Argentina/Buenos_Aires), which
+> covers all of yesterday.
+
+**The period runs past the sync → stop and ask.** Here the sync genuinely
+cannot have seen everything: `--range=today`, `--range=this_week`, or any
+report whose window is still open. Put the gap to the user in those terms:
+
+> The last sync was today at 06:00 (America/Argentina/Buenos_Aires), so
+> anything ordered in the last 3 hours is not in it yet. Run the report on
+> what we have, or sync again first?
+
+Wait for the answer. Run the report as-is if they say go ahead, or run the full
+sync above first if they would rather have it complete. Only the person asking
+knows whether the last few hours matter.
 
 Do not ask this twice in a conversation. Once they have answered, the answer
 stands for any further reports in the same session unless the day rolls over.
