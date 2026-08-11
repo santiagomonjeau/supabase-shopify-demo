@@ -19,6 +19,14 @@ node bin/sync.js --incremental
 That is the normal run: it pulls everything Shopify has changed since the last
 successful sync. Use it unless there is a reason not to.
 
+**Run it from the project root**, not from this skill's directory. Every path in
+this file — `bin/sync.js`, `npm run doctor` — is relative to the root of the
+repository, which is where `package.json` and `bin/` live. This skill's own
+folder holds nothing but `SKILL.md`, so running the command there fails with
+`Cannot find module ... bin\sync.js`. That error means you are in the wrong
+directory, not that the sync is broken; `cd` to the project root and run it again
+unchanged.
+
 Re-running is always safe. Every write is an upsert keyed on the Shopify id, so
 a second run updates the same rows instead of duplicating them. Nobody ever
 needs to worry about running this "too many times".

@@ -19,6 +19,13 @@ One command builds the whole report:
 node bin/report.js --range=yesterday
 ```
 
+**Run it from the project root**, not from this skill's directory. Every path in
+this file — `bin/report.js`, `bin/query.js`, `npm run sync` — is relative to the
+root of the repository, which is where `package.json` and `bin/` live. This
+skill's own folder holds nothing but `SKILL.md`, so running the command there
+fails with `Cannot find module ... bin\report.js`. If you see that error, you are
+in the wrong directory; `cd` to the project root and run it again unchanged.
+
 Print what it returns. It is finished Markdown, written to be read by someone
 non-technical, and every figure in it came from a whitelisted database query.
 
