@@ -200,6 +200,14 @@ create index if not exists order_line_items_live_idx
 --  Views -- the only place business definitions live
 -- ============================================================================
 
+-- CREATE OR REPLACE VIEW can only APPEND columns -- changing the shape of an
+-- existing view fails with 42P16 ("cannot change name of view column"), because
+-- Postgres reads a column inserted in the middle as a rename. Dropping first
+-- makes this file re-runnable against a database built from an earlier version
+-- of it. data_freshness depends on reportable_orders, so it goes first.
+drop view if exists public.data_freshness;
+drop view if exists public.reportable_orders;
+
 -- The canonical order set. Anything that says "orders" or "revenue" reads this.
 -- security_invoker: without it the view runs as its owner (postgres) and would
 -- quietly bypass RLS on the tables underneath.
@@ -220,11 +228,15 @@ create or replace view public.data_freshness
   select
     (select max(finished_at) from public.sync_runs where status = 'success')
       as last_successful_sync_at,
-    (select count(*) from public.products where deleted_at is null) as product_count,
-    (select count(*) from public.products where deleted_at is not null) as deleted_product_count,
+    (select count(*) from public.products where deleted_at is null)
+      as product_count,
     (select count(*) from public.reportable_orders)   as reportable_order_count,
     (select max(created_at) from public.reportable_orders)
-      as newest_order_created_at;
+      as newest_order_created_at,
+    -- New columns go on the END. Appending is the one shape change that
+    -- CREATE OR REPLACE VIEW permits.
+    (select count(*) from public.products where deleted_at is not null)
+      as deleted_product_count;
 
 -- ============================================================================
 --  Row Level Security
