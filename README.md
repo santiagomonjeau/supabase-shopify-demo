@@ -361,13 +361,6 @@ These are deliberate, not oversights. The system says so itself when asked.
   removing it — an incremental run legitimately does not see most records, so
   applying the same rule there would mark the whole catalogue deleted.
 
-What it would take to lift each of these — and what each one would cost, which in
-one case is a reason not to — is in
-[`future-extensions.md`](future-extensions.md).
-
-The running order for the demo call — including the open questions I would
-genuinely like reviewers to decide — is in [`demo.md`](demo.md).
-
 ### One thing to look at
 
 `.claude/settings.json` denies shell file-readers (`cat`, `head`, `tail`, …)
