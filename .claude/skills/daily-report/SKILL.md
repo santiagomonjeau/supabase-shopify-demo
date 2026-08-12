@@ -13,10 +13,10 @@ description: >-
 
 # Daily report
 
-One command builds the whole report:
+One command builds the whole report and files a copy:
 
 ```
-node bin/report.js --range=yesterday
+node bin/report.js --range=yesterday --pdf
 ```
 
 **Run it from the project root**, not from this skill's directory. Every path in
@@ -28,6 +28,56 @@ in the wrong directory; `cd` to the project root and run it again unchanged.
 
 Print what it returns. It is finished Markdown, written to be read by someone
 non-technical, and every figure in it came from a whitelisted database query.
+
+## Where it saves
+
+`--pdf` writes two files into `reports/`, named for the period the report
+covers, not for today:
+
+```
+reports/2026-08-11.md
+reports/2026-08-11.pdf
+```
+
+A span gets both ends — `reports/2026-08-01_2026-08-07.pdf`. Tell the person
+where it landed; the paths are printed on stderr as `Saved reports\…`.
+
+Naming by period is what makes re-running safe: yesterday's report is
+`2026-08-11` whether you build it this morning or next week, so a second run
+replaces that day's file instead of leaving two copies to choose between. Use
+`--save` for Markdown only, and `--out-dir=` to file it somewhere else.
+
+Add `--html` for `reports/<date>.html`. It is the same page the PDF is printed
+from, needs nothing installed, and opens on any machine — reach for it when the
+report has to travel somewhere you cannot assume a browser binary exists, such
+as a Linux server or CI.
+
+**If it says "PDF not written", the report still succeeded.** That message means
+no Chromium was found to print with. The Markdown is on disk and the report
+above it is complete, so do not re-run the report hoping for a different result.
+
+**Then make the PDF the other way.** Convert the saved `reports/<date>.md` with
+the **pdf** skill, writing it to `reports/<date>.pdf`. This is a normal second
+route, not an emergency: `bin/report.js` needs a browser on the machine, you do
+not, so on a Mac or a Linux box with no Chromium installed this is simply how
+the PDF gets made.
+
+Two things to say when you do:
+
+- **Say which route produced it.** The layout is then yours rather than the
+  report's own stylesheet, so two PDFs made this way need not match each other
+  or the ones `--pdf` produces. Someone comparing last week's file to this one
+  should know why they look different.
+- **Change no figure, no wording, and no section.** You are converting a
+  finished document, not rebuilding it. Every number, caveat and footer line
+  goes across exactly as written — including the staleness warning if there is
+  one. If the conversion would drop something, keep the `.md` and say so rather
+  than shipping a PDF that is missing a caveat.
+
+Prefer `--pdf` when it works: it is the report's own styling, it takes a couple
+of seconds, and it comes out identical every time. `REPORT_PDF_BROWSER` pointed
+at Edge or Chrome makes it work permanently. `--html` is the third option and
+needs nothing at all.
 
 ## First, check today's sync
 
@@ -148,10 +198,11 @@ acting on stale figures needs to know before the numbers, not after.
 
 ## What this cannot do
 
-- **It cannot refresh the data itself.** `bin/report.js` only reads the synced
-  snapshot; nothing in it writes. Freshness is handled before the report is
-  built, by the sync check above, and the sync itself belongs to the
-  **shopify-sync** skill.
+- **It cannot refresh the data itself.** `bin/report.js` only ever reads the
+  synced snapshot. It writes files into `reports/` and nothing else — never the
+  database, never Shopify. Freshness is handled before the report is built, by
+  the sync check above, and the sync itself belongs to the **shopify-sync**
+  skill.
 - **It cannot compare periods.** There is no "up 12% on last week" in the
   output, and you should not work one out. Run the report twice for two periods
   and let the reader compare.

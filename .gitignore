@@ -9,6 +9,11 @@ npm-debug.log*
 # Scheduled-sync output. Local operational history, not source.
 logs/
 
+# Saved daily reports. Generated from the database on demand and reproducible by
+# re-running the report for that date, so they are output rather than source.
+# Remove this line if you would rather keep the archive in version control.
+reports/
+
 # Local scratch
 tmp/
 *.local.json
