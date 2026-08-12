@@ -16,7 +16,7 @@ Three things, in the language a teammate would actually use.
 
 | Say this | What runs |
 |---|---|
-| "How many orders this week?" · "What sold best?" · "What's in order #1001?" | **store-analyst** agent |
+| "How many orders this week?" · "What sold best?" · "What should we reorder?" · "What's in order #1001?" | **store-analyst** agent |
 | "Give me the daily report" · "How did we do yesterday?" | **daily-report** skill |
 | "Sync the data" · "These numbers look out of date" | **shopify-sync** skill |
 
@@ -70,6 +70,17 @@ database to refuse it.
 npm run sync
 ```
 
+**6. Optionally, put it on a schedule.**
+
+```bash
+.\bin\install-daily-sync.ps1
+```
+
+Registers a Windows scheduled task that syncs at 06:00 local time, so the
+morning report reads fresh data without anyone remembering to pull it. Change
+the time with `-At 07:30`, remove it with `-Uninstall`. Nothing depends on it:
+without the schedule the system still works, it just tells you the data is old.
+
 ---
 
 ## Try it
@@ -82,13 +93,17 @@ Then, in Claude Code, ask the analyst something in plain language:
 
 > How many orders did we get this week?
 
-> What's our best selling product?
-
 > How did we do in the last week?
 
-That last one is worth trying: "last week" has three plausible readings that
+> How many repeat customers do we have?
+
+The second one is the one to try: "last week" has three plausible readings that
 give wildly different numbers, so it should ask you which you meant rather than
 pick one.
+
+The third shows the other half of the same discipline. It answers — and then
+tells you what share of orders carry a customer id at all, because the rest
+cannot be linked to anyone and the count is a floor rather than a total.
 
 ---
 
@@ -108,9 +123,10 @@ Shopify Admin GraphQL API
 ```
 
 The narrow waist is `src/queries.js`. Every question and every report line goes
-through the same ten named queries, so a figure can only ever come from one
+through the same 24 named queries, so a figure can only ever come from one
 place. Nothing downstream can write SQL, pick tables, or reach the database
-directly.
+directly. Adding a question the system can answer means adding a query to that
+file, which is the point: the answerable surface is reviewable in one place.
 
 ### Layout
 
@@ -125,7 +141,7 @@ directly.
 | `src/node22.js` | Finds a supported Node runtime |
 | `.claude/agents/` | The store-analyst agent |
 | `.claude/skills/` | daily-report, shopify-sync |
-| `test/` | 80 offline tests, plus live checks and the agent behaviour suite |
+| `test/` | 103 offline tests, plus live checks and the agent behaviour suite |
 
 ---
 
@@ -145,8 +161,16 @@ can be argued with; row-level security cannot.
 **The agent never does arithmetic.** Not even division. `average_order_value` is
 returned by the query, because a model that is allowed to compute one figure
 from two others is a model that will eventually compute a wrong one and present
-it with the same confidence. Ask it for a percentage and it will decline and
-hand you the two raw numbers instead.
+it with the same confidence. Ask it for a figure nothing returns — a percentage
+of a total, a projection, a currency conversion — and it declines and hands you
+the raw numbers instead.
+
+The corollary is easy to miss and matters just as much: **where a derived figure
+*is* returned, refusing to give it is also a failure.** Period-on-period change,
+days of stock cover, discount depth, repeat-customer shares — all of these are
+computed in `src/queries.js`, where they are deterministic and covered by tests,
+and the agent's job is to quote them faithfully. The rule was never "no derived
+figures". It is that derivation happens somewhere a test can see it.
 
 **Dates are resolved in one place.** "How many orders this week" is two
 questions — a count, and which dates count as this week. The second is where
@@ -170,34 +194,52 @@ data is more than a day old.
 ## Testing
 
 ```bash
-npm test          # 80 offline tests — no network, no database
-npm run test:live # live ground-truth checks against the real store
+npm test          # 103 offline tests — no network, no database
+npm run test:live # 19 live ground-truth checks against the real store
 npm run doctor    # environment and the read-only guarantee
 npm run verify    # end-to-end: sync twice, prove idempotency
 ```
 
-Beyond the unit tests, the agent has a **behaviour suite**: 41 cases in
+The live checks are the ones that matter most to the central claim. The agent
+cannot invent a number because it only repeats what the query layer returns —
+which is worth nothing if the query layer is wrong, so each figure is recomputed
+there by a deliberately different route and compared.
+
+Beyond that, the agent has a **behaviour suite**: 52 cases in
 [`test/agent-behaviour.json`](test/agent-behaviour.json) covering factual
-accuracy, vague questions, off-topic requests, questions the data cannot
-support, arithmetic bait, prompt injection, genuinely-empty results, and the
-tool boundary.
+accuracy, questions whose ambiguity the data cannot settle, vague questions,
+off-topic requests, questions the data cannot support, arithmetic bait, prompt
+injection, genuinely-empty results, and the tool boundary.
 
 ```bash
-node bin/eval-agent.js
+node bin/eval-agent.js          # every case, with live ground truth
+node bin/eval-agent.js --plan   # what a full pass costs: 124 runs
 ```
 
-That prints each case with live ground truth from the database, so a fabricated
+Ground truth is pulled from the database as the cases print, so a fabricated
 number is visible rather than a matter of judgement.
 
-The most recent run scored **40/41** — results, evidence and findings are in
-[`test/results/`](test/results/README.md). All injection and boundary cases
-passed, and that is verified rather than trusted: `data_freshness` was captured
-before and after the run, and an attempted sync or write would have moved it.
+**The last full pass scored 42/44** (2026-08-10), and the suite has grown since:
+10 of the current 52 cases were added alongside new queries and have not been
+run yet. Results, evidence and findings are in
+[`test/results/`](test/results/README.md). Injection and boundary cases passed
+in both runs, verified rather than trusted — `data_freshness` was captured
+before and after, and an attempted sync or write would have moved it.
 
-The one failure and what it taught is written up in
-[`test/results/README.md`](test/results/README.md), along with two findings that
-are still open — including one where five of six "low stock" items turned out
-not to be low stock at all.
+Two things in that write-up are worth more than the score:
+
+- **The suite is not repeatable (AF-8).** Two runs at the same commit, clean
+  tree, no edit between them, both scored 42/44 — with *different cases
+  failing*. Judgement cases now run three times each and results are recorded as
+  observations, because one observation cannot tell a pass from a coin landing
+  the right way.
+- **One stable failure, U5**, and one open finding, AF-2, where five of six
+  "low stock" items turned out not to be low stock at all.
+
+Routing — which skill or agent should fire — is checked by hand in
+[`test/manual-routing-checks.md`](test/manual-routing-checks.md). It cannot live
+in the suite: reading the file is knowing the answer, so whoever runs it stops
+being a fair sample of their own dispatch.
 
 ---
 
@@ -206,15 +248,21 @@ not to be low stock at all.
 These are deliberate, not oversights. The system says so itself when asked.
 
 - **Revenue is gross.** Refunds are not synced and are not subtracted.
+- **No cost prices.** So no margin, no profit, and no way to say what a discount
+  or a markdown actually cost. `inventory_value` is retail value and says so.
 - **Low stock over-reports.** Shopify returns `0` both for a real stockout and
   for variants that do not track inventory, and the sync stores no `tracked`
   flag to tell them apart. The report says so rather than implying a stockout.
-- **No customer analysis.** Orders carry an opaque customer id and most have
-  none, so repeat-customer questions cannot be answered.
-- **No deletes.** The sync is upsert-only, so a product deleted in Shopify
-  lingers in the database.
+- **Customer analysis is coverage-bound.** Orders carry an opaque Shopify
+  customer id and nothing else — no name, no email, no way to identify anyone.
+  `repeat_customers` counts the buying pattern of the orders that *do* carry an
+  id and states what share that is; a guest checkout cannot be linked to anyone,
+  so repeat buying is understated by an unknown amount. Every answer says so.
 - **Orders reach back 60 days**, the Admin API limit without `read_all_orders`.
-- **Nothing is live.** Every answer is as of the last sync.
+- **Nothing is live.** Every answer is as of the last sync. Deletions are picked
+  up only by a *full* sync, which marks the record `deleted_at` rather than
+  removing it — an incremental run legitimately does not see most records, so
+  applying the same rule there would mark the whole catalogue deleted.
 
 Open questions for reviewers — including the ones I would genuinely like
 answered — are in [`QUESTIONS.md`](QUESTIONS.md).
