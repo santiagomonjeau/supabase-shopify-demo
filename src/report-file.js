@@ -225,6 +225,26 @@ export function htmlToPdf(html, pdfPath, { browser = findBrowser(), timeout = 60
     };
   }
 
+  // Clear any PDF left by an earlier run before printing. `looksLikePdf` below
+  // asks whether a PDF is at this path — not whether THIS run put it there — so
+  // a leftover file satisfies it even when Chromium wrote nothing at all. That
+  // is what happens when the PDF is open in a viewer: the write fails silently,
+  // the stale file passes the check, and the report prints "Saved" beside an
+  // artefact that no longer matches the Markdown next to it. Removing it first
+  // is what makes the check mean what its comment claims.
+  if (existsSync(pdfPath)) {
+    try {
+      unlinkSync(pdfPath);
+    } catch (error) {
+      return {
+        ok: false,
+        reason:
+          `${path.basename(pdfPath)} could not be replaced (${error.code}) — it is probably ` +
+          `open in another program. Close it and run again. The Markdown report was still written.`,
+      };
+    }
+  }
+
   const htmlPath = path.join(tmpdir(), `store-report-${process.pid}-${Date.now()}.html`);
   writeFileSync(htmlPath, html, 'utf8');
 

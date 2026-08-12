@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -251,6 +251,48 @@ test('an empty file is not accepted as a PDF', () => {
     });
     assert.equal(result.ok, false);
     assert.equal(existsSync(path.join(dir, 'never-written.pdf')), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a PDF left over from an earlier run is not mistaken for this run's output", () => {
+  const dir = scratch();
+  try {
+    const pdfPath = path.join(dir, 'stale.pdf');
+    // A real-looking PDF from a previous run. This is the case every other PDF
+    // test misses, because they all start from an empty directory: the print
+    // failed, the leftover file still began with %PDF-, and the report
+    // announced a save that had not happened.
+    writeFileSync(pdfPath, '%PDF-1.4\nleft over from an earlier run\n');
+
+    const result = htmlToPdf('<html></html>', pdfPath, {
+      browser: process.execPath, // node, which ignores every flag and writes no PDF
+      timeout: 20_000,
+    });
+
+    assert.equal(result.ok, false, 'a failed print must not report success');
+    assert.equal(existsSync(pdfPath), false, "the earlier run's PDF must not survive as this one's");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a PDF that cannot be replaced is reported rather than announced as saved', () => {
+  const dir = scratch();
+  try {
+    // Stands in for the real case — a PDF open in a viewer, which on Windows
+    // holds an exclusive handle. A directory is the portable way to get a path
+    // that exists and cannot be unlinked.
+    const pdfPath = path.join(dir, 'locked.pdf');
+    mkdirSync(pdfPath);
+
+    const result = htmlToPdf('<html></html>', pdfPath, { browser: process.execPath, timeout: 20_000 });
+
+    assert.equal(result.ok, false);
+    assert.match(result.reason, /could not be replaced/);
+    assert.match(result.reason, /open in another program/);
+    assert.match(result.reason, /Markdown report was still written/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

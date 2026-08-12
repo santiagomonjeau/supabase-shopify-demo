@@ -213,12 +213,18 @@ export function render(data, { timezone, currency, now = Date.now() } = {}) {
     }
 
     if (untracked.length > 0) {
+      // Singular and plural both read as English. The list names the variants,
+      // so no examples are given here: naming a category the rows do not belong
+      // to is how a reader ends up classifying them by name again.
+      const one = untracked.length === 1;
       lines.push(
         '',
-        `_${untracked.length} other variant${untracked.length === 1 ? '' : 's'} ` +
+        `_${untracked.length} other variant${one ? '' : 's'} ` +
           `(${untracked.map(variantName).join(', ')}) ` +
-          `report 0 because Shopify does not count their stock — gift cards and made-to-order ` +
-          `items. They are not stockouts and need no reorder._`
+          `report${one ? 's' : ''} 0 because Shopify does not count ` +
+          `${one ? 'its' : 'their'} stock — inventory tracking is switched off. ` +
+          `${one ? 'It is not a stockout and needs' : 'They are not stockouts and need'} ` +
+          `no reorder._`
       );
     }
   } else {

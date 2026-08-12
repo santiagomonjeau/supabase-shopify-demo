@@ -138,7 +138,9 @@ can mislead without it. Pass it on.
 
 `low_inventory` is the one to watch, and what you do depends on one field.
 Shopify reports `inventory_quantity: 0` both for a real stockout and for
-variants that do not count stock at all, such as gift cards. Check
+variants with inventory tracking switched off. That is a per-variant setting,
+and **no product name reveals it** — an item called a gift card may well be
+tracked, and one called "not tracked" may well be counted. Check
 `meta.tracking_known`:
 
 - **`true`** — every row carries `inventory_tracked`, read from Shopify. Report

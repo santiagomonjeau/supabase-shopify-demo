@@ -187,10 +187,14 @@ generated and show the error. A report with an invented number in it is worse
 than no report — it will be believed.
 
 **Keep the caveats attached.** Revenue is gross: refunds are not synced, so it
-is never net. The low-stock list mixes real stockouts with variants that simply
-do not track inventory, such as gift cards. Both notes are in the output
-already; do not trim them for brevity, because they are what stops the report
-misleading someone.
+is never net. The low-stock section separates variants that are genuinely out of
+stock from variants whose stock Shopify does not count — a split read from the
+`inventory_tracked` flag, not worked out from the product names. Do not re-sort
+those two groups or explain a zero yourself; whichever category a variant is in,
+the flag put it there. If the flag has not been synced the report says so and
+presents one list to check rather than a list to reorder — leave that wording
+alone too. Both notes are in the output already; do not trim them for brevity,
+because they are what stops the report misleading someone.
 
 **Pass on the staleness warning.** If the data is more than a day old the report
 opens with a "Heads up" block. Leave it at the top where it will be read. Anyone
