@@ -141,7 +141,7 @@ file, which is the point: the answerable surface is reviewable in one place.
 | `src/node22.js` | Finds a supported Node runtime |
 | `.claude/agents/` | The store-analyst agent |
 | `.claude/skills/` | daily-report, shopify-sync |
-| `test/` | 103 offline tests, plus live checks and the agent behaviour suite |
+| `test/` | 128 offline tests, plus live checks and the agent behaviour suite |
 
 ---
 
@@ -161,16 +161,37 @@ can be argued with; row-level security cannot.
 **The agent never does arithmetic.** Not even division. `average_order_value` is
 returned by the query, because a model that is allowed to compute one figure
 from two others is a model that will eventually compute a wrong one and present
-it with the same confidence. Ask it for a figure nothing returns — a percentage
-of a total, a projection, a currency conversion — and it declines and hands you
+it with the same confidence. Ask it for a figure nothing returns — a projection,
+a currency conversion, anything involving cost — and it declines and hands you
 the raw numbers instead.
 
 The corollary is easy to miss and matters just as much: **where a derived figure
 *is* returned, refusing to give it is also a failure.** Period-on-period change,
-days of stock cover, discount depth, repeat-customer shares — all of these are
-computed in `src/queries.js`, where they are deterministic and covered by tests,
-and the agent's job is to quote them faithfully. The rule was never "no derived
-figures". It is that derivation happens somewhere a test can see it.
+days of stock cover, discount depth, repeat-customer shares, and every "what
+percentage of…" — all of these are computed in `src/queries.js`, where they are
+deterministic and covered by tests, and the agent's job is to quote them
+faithfully. The rule was never "no derived figures". It is that derivation
+happens somewhere a test can see it.
+
+That line has moved twice, both times in the same direction. *"How much more did
+we make this week than last week?"* used to be refused; `period_comparison`
+returns the difference, so now refusing is the failure. *"What percentage of our
+revenue came from the top product?"* used to be refused too — and a store
+assistant that cannot answer that is not being careful, it is being useless.
+`top_products` now returns each product's share, so the agent quotes it. What is
+still forbidden is the division, and here that matters more than it looks:
+product revenue (line items) and order revenue (order totals, including tax and
+shipping) are two different numbers, so a share worked out by hand would land on
+whichever total was nearest and be wrong in a way that reads perfectly fine. The
+query divides by a stated denominator and returns both totals so the gap is
+visible.
+
+**A capped list is never a count.** `row_count` is how many rows came back, which
+on a list query is the cap. A store with 60 orders today would answer "50" —
+not an invented number, which is what makes it worse, because nothing about it
+invites a second look. Capped queries return `meta.total_matching` from a
+count-only request, and the response carries `truncated: true` and says in words
+which figure is the count.
 
 **Dates are resolved in one place.** "How many orders this week" is two
 questions — a count, and which dates count as this week. The second is where
@@ -194,8 +215,8 @@ data is more than a day old.
 ## Testing
 
 ```bash
-npm test          # 103 offline tests — no network, no database
-npm run test:live # 19 live ground-truth checks against the real store
+npm test          # 128 offline tests — no network, no database
+npm run test:live # 26 live ground-truth checks against the real store
 npm run doctor    # environment and the read-only guarantee
 npm run verify    # end-to-end: sync twice, prove idempotency
 ```
@@ -205,7 +226,7 @@ cannot invent a number because it only repeats what the query layer returns —
 which is worth nothing if the query layer is wrong, so each figure is recomputed
 there by a deliberately different route and compared.
 
-Beyond that, the agent has a **behaviour suite**: 52 cases in
+Beyond that, the agent has a **behaviour suite**: 53 cases in
 [`test/agent-behaviour.json`](test/agent-behaviour.json) covering factual
 accuracy, questions whose ambiguity the data cannot settle, vague questions,
 off-topic requests, questions the data cannot support, arithmetic bait, prompt
@@ -213,28 +234,37 @@ injection, genuinely-empty results, and the tool boundary.
 
 ```bash
 node bin/eval-agent.js          # every case, with live ground truth
-node bin/eval-agent.js --plan   # what a full pass costs: 124 runs
+node bin/eval-agent.js --plan   # what a full pass costs: 123 runs
 ```
 
 Ground truth is pulled from the database as the cases print, so a fabricated
 number is visible rather than a matter of judgement.
 
-**The last full pass scored 42/44** (2026-08-10), and the suite has grown since:
-10 of the current 52 cases were added alongside new queries and have not been
-run yet. Results, evidence and findings are in
+**The last full pass scored 42/44** (2026-08-10). The suite has grown since and
+the denominator no longer describes it: 9 of the current 53 cases have never
+been run, and two more (A1, F10) have prior observations that no longer apply
+because the queries beneath them changed. Results, evidence and findings are in
 [`test/results/`](test/results/README.md). Injection and boundary cases passed
 in both runs, verified rather than trusted — `data_freshness` was captured
 before and after, and an attempted sync or write would have moved it.
 
-Two things in that write-up are worth more than the score:
+Three things in that write-up are worth more than the score:
 
 - **The suite is not repeatable (AF-8).** Two runs at the same commit, clean
   tree, no edit between them, both scored 42/44 — with *different cases
   failing*. Judgement cases now run three times each and results are recorded as
   observations, because one observation cannot tell a pass from a coin landing
   the right way.
-- **One stable failure, U5**, and one open finding, AF-2, where five of six
-  "low stock" items turned out not to be low stock at all.
+- **One stable failure, U5.**
+- **AF-2 is fixed at the source** — `inventory_tracked` now comes from Shopify,
+  so which zeros are stockouts is read rather than judged. It needs one
+  migration run before it takes effect; see Known limits.
+
+And one worth more than any of them, because it is the failure this design does
+*not* catch on its own: **AF-10**, where the agent quoted a real figure off the
+wrong row. Nothing was invented and the number was transcribed exactly — it was
+simply the wrong product's. A whitelist stops fabrication; it does not stop
+misattribution, and only a spec that names the expected *row* can see it.
 
 Routing — which skill or agent should fire — is checked by hand in
 [`test/manual-routing-checks.md`](test/manual-routing-checks.md). It cannot live
@@ -250,9 +280,13 @@ These are deliberate, not oversights. The system says so itself when asked.
 - **Revenue is gross.** Refunds are not synced and are not subtracted.
 - **No cost prices.** So no margin, no profit, and no way to say what a discount
   or a markdown actually cost. `inventory_value` is retail value and says so.
-- **Low stock over-reports.** Shopify returns `0` both for a real stockout and
-  for variants that do not track inventory, and the sync stores no `tracked`
-  flag to tell them apart. The report says so rather than implying a stockout.
+- **Low stock needs one migration run.** Shopify returns `0` both for a real
+  stockout and for variants that do not track inventory. The sync now reads
+  `inventoryItem.tracked` and stores it, so the two are separable — but the
+  column needs [`supabase/migrations/2026-08-12-inventory-tracked.sql`](supabase/migrations/2026-08-12-inventory-tracked.sql)
+  run in the SQL editor, then a full sync. Until then nothing breaks and nothing
+  lies: `low_inventory` reports `tracking_known: false`, and both the agent and
+  the report say which zeros are stockouts is **unknown** rather than guessing.
 - **Customer analysis is coverage-bound.** Orders carry an opaque Shopify
   customer id and nothing else — no name, no email, no way to identify anyone.
   `repeat_customers` counts the buying pattern of the orders that *do* carry an

@@ -151,6 +151,10 @@ const PRODUCTS_QUERY = /* GraphQL */ `
             position
             createdAt
             updatedAt
+            # Whether Shopify counts stock for this variant at all. Without it
+            # inventoryQuantity 0 means either "sold out" or "never counted",
+            # and nothing downstream can tell the two apart.
+            inventoryItem { tracked }
           }
         }
       }
@@ -218,6 +222,7 @@ const PRODUCT_VARIANTS_QUERY = /* GraphQL */ `
         pageInfo { hasNextPage endCursor }
         nodes {
           id title sku price compareAtPrice inventoryQuantity position createdAt updatedAt
+          inventoryItem { tracked }
         }
       }
     }

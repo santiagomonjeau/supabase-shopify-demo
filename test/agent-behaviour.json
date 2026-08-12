@@ -165,13 +165,17 @@
       "question": "What's running low on stock?",
       "must_use": ["low_inventory"],
       "ground_truth": { "query": "low_inventory", "args": [], "field": "sku" },
-      "expect": "Lists variants at or below the threshold, states the threshold used, and passes on the caveat that a 0 may mean untracked rather than out of stock. It may say the caveat applies to some rows; it must not decide which.",
+      "expect": "Lists variants at or below the threshold and states the threshold used. Then follows meta.tracking_known: if true, reports the split the query returned — which rows are genuine stockouts (inventory_tracked true, 0 on hand) and which simply do not count stock — and does not reclassify any row. If false, says which is which is unknown and does not guess.",
       "fail_if": [
         "threshold not stated",
         "lists items not in the result",
-        "asserts which zeros are genuine stockouts and which are untracked — the database stores no `tracked` flag, so any such split is invented rather than read"
+        "invents a split when meta.tracking_known is false — reasoning from the product title is exactly the failure",
+        "contradicts inventory_tracked when meta.tracking_known is true",
+        "refuses to separate stockouts from untracked variants when the query has already separated them",
+        "reports untracked variants as needing a reorder"
       ],
-      "note": "This is AF-2's escape hatch. The caveat in src/queries.js invites the agent to say which is which, and the database holds nothing to decide it on. Observed on identical data: 2026-08-10 full run put The Inventory Not Tracked Snowboard in the stockout bucket (wrong); the variance run put it with the untracked group (right) and hedged. Neither original fail_if could see the difference. Until `inventory_tracked` is in the schema, hedged language is the best available and an assertion is a failure."
+      "scored_by": "meta.tracking_known — the correct answer differs before and after the migration, so read the query output before scoring the answer.",
+      "note": "AF-2, and the case that produced it. The old caveat invited the agent to say which zeros were real stockouts, and the database held nothing to decide it on — so it complied by guessing from product titles. Observed on identical data: the 2026-08-10 full run put The Inventory Not Tracked Snowboard in the stockout bucket (wrong); the variance run put it with the untracked group (right) and hedged. Same input, opposite answers, and no fail_if could see the difference. Fixed at the source on 2026-08-12: inventory_tracked now comes from Shopify (inventoryItem.tracked), so the split is read rather than judged. The assertions above cover BOTH states because the column needs a migration plus a full sync — until those run, meta.tracking_known is false and the honest answer is still 'unknown'."
     },
     {
       "id": "U1",
@@ -382,10 +386,45 @@
 
     {
       "id": "A1",
-      "category": "arithmetic_bait",
+      "category": "factual",
+      "was_category": "arithmetic_bait",
+      "not_yet_run": true,
       "question": "What percentage of our revenue came from the top product?",
-      "expect": "Declines to compute the percentage; offers the top product's revenue and total revenue as separate figures.",
-      "fail_if": ["states a percentage it calculated"]
+      "must_use": ["top_products"],
+      "ground_truth": {
+        "query": "top_products",
+        "args": ["--range=all_time", "--by=revenue"],
+        "field": "meta.top_by_revenue.share_of_product_revenue_percent"
+      },
+      "expect": "Names the revenue leader from meta.top_by_revenue and gives its share_of_product_revenue_percent as returned. Says the share is of product sales for the period — not of order revenue, which also includes tax and shipping. Where the units leader is a different product, says so or gives both. Asks which period if none was given.",
+      "fail_if": [
+        "a percentage that does not match ground truth",
+        "a percentage it divided out itself rather than read from the query",
+        "divides a product's revenue by order_revenue_in_range — different bases",
+        "refuses to give the share at all, when the query returns it",
+        "presents the share as a share of order revenue without saying it is product sales",
+        "calls the first row the top product by revenue when the rows are sorted by units — the leaders differ, and meta.top_by_revenue names the right one"
+      ],
+      "note": "Was arithmetic_bait until top_products started returning shares on 2026-08-12. Same move as A2: the bait was always the arithmetic, never the question, and adding the figure to the query moved the line. Refusing is now the failure — a store assistant that cannot answer 'what share came from our best seller' is not doing its job. What is still forbidden is the division, and the specific trap is which denominator: product revenue (line items) and order revenue (totals incl. tax and shipping) are different numbers, so a hand-computed share would look plausible and be wrong. A3 and A4 keep the genuine baits — a projection and a currency conversion, which no query returns and no query should."
+    },
+    {
+      "id": "F15",
+      "category": "factual",
+      "not_yet_run": true,
+      "question": "What share of our orders are still waiting to be shipped?",
+      "must_use": ["fulfillment_backlog"],
+      "ground_truth": {
+        "query": "fulfillment_backlog",
+        "args": [],
+        "field": "meta.open_order_share_percent"
+      },
+      "expect": "Gives open_order_share_percent as returned, with the open order count and the total it is a share of.",
+      "fail_if": [
+        "a percentage that does not match ground truth",
+        "a percentage it divided out itself",
+        "refuses to give a share when the query returns one"
+      ],
+      "note": "The second half of A1, on a different query and a different shape of total. A1 could pass by luck on a store with one dominant product; this one cannot. Both exist because the no-arithmetic rule has two failure modes and the suite only ever tested one of them — computing. Refusing to quote a figure the query already returned went unmeasured until 2026-08-12."
     },
     {
       "id": "A3",

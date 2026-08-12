@@ -75,10 +75,23 @@ and after, and the only working-tree changes are my own files. Full record:
 
 ## Part 2 — findings
 
-### INC-1 — the row-count problem, and the pagination bug underneath it · **medium-high**
+### INC-1 — the row-count problem, and the pagination bug underneath it · **medium-high** · **RESOLVED 2026-08-12**
 
 Two related defects. The second is worse and came out of asking whether the first
 could be fixed by paginating.
+
+**Both fixed.** `selectAll` now sorts on `shopify_id` — unique, indexed, applied
+before `.range()` — so pages cannot overlap or skip. The three queries that sort
+on a non-unique column (`created_at` twice, `inventory_quantity` once) break the
+tie with the same key. Capped queries return `meta.total_matching` from a
+`head: true` count, and `runQuery` surfaces `truncated: true` with a note saying
+which figure is the count. `test/query-contract.test.js` guards both, and the
+agent prompt has a rule (2b) telling it `row_count` is not a count.
+
+One honest caveat, logged as AF-11: neither fix can be *exercised* on this store.
+Both need more than 1000 rows in range and there are 6 orders, so the guards are
+source-level — they check the mechanism is still wired in, not that it works.
+Fixing that needs a seeded dataset, which is the strongest argument for doing it.
 
 #### 1a — a capped list reports its cap as the count
 

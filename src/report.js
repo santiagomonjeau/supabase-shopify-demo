@@ -63,6 +63,18 @@ export function freshnessWarning(asOf, timezone, now = Date.now()) {
   );
 }
 
+/** A low-stock variant, named the way the person reordering it would. */
+export function variantName(v) {
+  const product = v.product_title ?? v.sku ?? 'Unknown product';
+  return v.variant_title ? `${product} — ${v.variant_title}` : product;
+}
+
+function lowStockBullet(v) {
+  return `- **${v.product_title ?? v.sku ?? 'Unknown product'}**${
+    v.variant_title ? ` — ${v.variant_title}` : ''
+  }: ${v.inventory_quantity}`;
+}
+
 /** Split an over-fetched list into what to show and whether more exist. */
 export function truncate(result, limit = SECTION_LIMIT) {
   return { rows: result.rows.slice(0, limit), more: result.row_count > limit };
@@ -183,21 +195,44 @@ export function render(data, { timezone, currency, now = Date.now() } = {}) {
   // --------------------------------------------------------------- inventory --
   const threshold = lowStock.meta?.threshold ?? 5;
   lines.push('## Running low', '');
+
   if (lowStock.row_count === 0) {
     lines.push(`Nothing at or below ${threshold} units.`);
-  } else {
-    lines.push(`At or below ${threshold} units:`, '');
-    for (const v of lowStock.rows) {
-      const variant = v.variant_title ? ` — ${v.variant_title}` : '';
-      lines.push(`- **${v.product_title ?? v.sku ?? 'Unknown product'}**${variant}: ${v.inventory_quantity}`);
+  } else if (lowStock.meta?.tracking_known) {
+    // Every row says whether Shopify counts its stock, so the two kinds of zero
+    // can be separated here instead of being handed to the reader as one list
+    // with a warning attached. Only the first list is a reorder list.
+    const reorder = lowStock.rows.filter((v) => v.inventory_tracked === true);
+    const untracked = lowStock.rows.filter((v) => v.inventory_tracked === false);
+
+    if (reorder.length === 0) {
+      lines.push(`Nothing that tracks stock is at or below ${threshold} units.`);
+    } else {
+      lines.push(`At or below ${threshold} units:`, '');
+      for (const v of reorder) lines.push(lowStockBullet(v));
     }
-    // Without a `tracked` flag in the schema a 0 here may just mean the variant
-    // does not track inventory. Saying so beats implying a stockout.
+
+    if (untracked.length > 0) {
+      lines.push(
+        '',
+        `_${untracked.length} other variant${untracked.length === 1 ? '' : 's'} ` +
+          `(${untracked.map(variantName).join(', ')}) ` +
+          `report 0 because Shopify does not count their stock — gift cards and made-to-order ` +
+          `items. They are not stockouts and need no reorder._`
+      );
+    }
+  } else {
+    // The tracking flag is not in the database yet, so a 0 here may be a real
+    // stockout or a variant that never counted stock. Nothing available can
+    // tell them apart, and saying so beats implying a stockout.
+    lines.push(`At or below ${threshold} units:`, '');
+    for (const v of lowStock.rows) lines.push(lowStockBullet(v));
     lines.push(
       '',
       '_Shopify reports 0 both for a real stockout and for variants that do not track ' +
-        'inventory, such as gift cards. The sync does not record which is which, so treat ' +
-        'this as a list to check rather than a list to reorder._'
+        'inventory, such as gift cards. This database does not yet record which is which, so ' +
+        'treat this as a list to check rather than a list to reorder — run ' +
+        '`supabase/migrations/2026-08-12-inventory-tracked.sql` and a full sync to separate them._'
     );
   }
   lines.push('');
@@ -235,6 +270,13 @@ export function toJson(data, { timezone, currency, now = Date.now() } = {}) {
     top_products: data.top.rows,
     new_products: products.rows,
     new_products_truncated: products.more,
-    low_inventory: { threshold: data.lowStock.meta?.threshold ?? null, rows: data.lowStock.rows },
+    low_inventory: {
+      threshold: data.lowStock.meta?.threshold ?? null,
+      // Carried through so a consumer cannot mistake "we don't know whether
+      // this is a stockout" for "this is a stockout".
+      tracking_known: data.lowStock.meta?.tracking_known ?? false,
+      genuine_stockout_count: data.lowStock.meta?.genuine_stockout_count ?? null,
+      rows: data.lowStock.rows,
+    },
   };
 }

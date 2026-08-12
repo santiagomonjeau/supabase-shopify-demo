@@ -136,9 +136,12 @@ test('live() is actually used by the registry', () => {
 });
 
 test('the live() helper filters on deleted_at', () => {
+  // Deliberately loose about the argument list — live() grew an `options`
+  // parameter for head-count requests — and strict about the one thing that
+  // matters: the filter is applied by the helper, not left to each caller.
   assert.match(
     querySource,
-    /function live\(table, columns\) \{\s*return readClient\(\)\.from\(table\)\.select\(columns\)\.is\('deleted_at', null\)/,
+    /function live\(table, columns[^)]*\) \{\s*return readClient\(\)\.from\(table\)\.select\(columns[^)]*\)\.is\('deleted_at', null\)/,
     'live() must apply the deleted_at filter itself'
   );
 });

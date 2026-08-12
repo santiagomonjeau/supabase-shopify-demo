@@ -65,6 +65,23 @@ create table if not exists public.product_variants (
   synced_at           timestamptz not null default now()
 );
 
+-- Added after the first release; see migrations/2026-08-12-inventory-tracked.sql
+-- for the standalone statement to run against an existing database.
+--
+-- Nullable on purpose, and it must stay that way. Shopify reports
+-- inventory_quantity 0 both for a genuine stockout and for a variant that does
+-- not count stock at all (gift cards, made-to-order items). Without this flag
+-- the two are indistinguishable, and anything downstream that sorts them apart
+-- is guessing. Three states, all of them meaningful:
+--   true  -- stock is counted, so 0 really does mean out of stock
+--   false -- stock is not counted, so 0 means nothing and needs no reorder
+--   NULL  -- not synced since this column existed. UNKNOWN, not false.
+alter table public.product_variants
+  add column if not exists inventory_tracked boolean;
+
+comment on column public.product_variants.inventory_tracked is
+  'Shopify inventoryItem.tracked. NULL means not yet synced -- unknown, not untracked. Only a variant with inventory_tracked = true and inventory_quantity = 0 is genuinely out of stock.';
+
 create index if not exists product_variants_product_idx
   on public.product_variants (product_shopify_id);
 

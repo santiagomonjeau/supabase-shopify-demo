@@ -187,9 +187,78 @@ test('the gross-revenue caveat is always attached', () => {
 });
 
 test('the low-stock section warns that 0 may mean untracked', () => {
-  // Five of six rows in the real store were untracked, not out of stock.
+  // Five of six rows in the real store were untracked, not out of stock. Until
+  // inventory_tracked is populated, nothing can say which, and the report says
+  // exactly that rather than presenting six zeroes as six stockouts.
   const out = render(fixture(), OPTIONS);
   assert.match(out, /do not track\s+inventory, such as gift cards/);
+  assert.match(out, /list to check rather than a list to reorder/);
+});
+
+/** The same six variants, once Shopify's tracking flag has been synced. */
+function knownTracking(rows) {
+  return result(rows, {
+    meta: {
+      threshold: 5,
+      tracking_known: true,
+      untracked_count: rows.filter((r) => r.inventory_tracked === false).length,
+      genuine_stockout_count: rows.filter((r) => r.inventory_tracked === true).length,
+    },
+  });
+}
+
+test('once tracking is known, only real stockouts are listed as low stock', () => {
+  const out = render(
+    fixture({
+      lowStock: knownTracking([
+        { product_title: 'The Out of Stock Snowboard', variant_title: null, inventory_quantity: 0, inventory_tracked: true },
+        { product_title: 'Gift Card', variant_title: '$10', inventory_quantity: 0, inventory_tracked: false },
+        { product_title: 'The Inventory Not Tracked Snowboard', variant_title: null, inventory_quantity: 0, inventory_tracked: false },
+      ]),
+    }),
+    OPTIONS
+  );
+
+  const reorderList = out.slice(out.indexOf('## Running low'));
+  assert.match(reorderList, /- \*\*The Out of Stock Snowboard\*\*: 0/);
+
+  // The two that do not count stock must not appear as things to reorder. This
+  // is the exact pair the agent got wrong when it had to guess from the title.
+  assert.doesNotMatch(reorderList, /- \*\*Gift Card\*\*/);
+  assert.doesNotMatch(reorderList, /- \*\*The Inventory Not Tracked Snowboard\*\*/);
+  assert.match(reorderList, /2 other variants .* are not stockouts and need no reorder/s);
+});
+
+test('a low-stock list of nothing but untracked variants does not read as an emergency', () => {
+  // The real store's shape minus the one genuine stockout: six zeroes, none of
+  // which needs any action at all.
+  const out = render(
+    fixture({
+      lowStock: knownTracking([
+        { product_title: 'Gift Card', variant_title: '$10', inventory_quantity: 0, inventory_tracked: false },
+        { product_title: 'Gift Card', variant_title: '$25', inventory_quantity: 0, inventory_tracked: false },
+      ]),
+    }),
+    OPTIONS
+  );
+
+  assert.match(out, /Nothing that tracks stock is at or below 5 units\./);
+  assert.doesNotMatch(out, /- \*\*Gift Card\*\*: 0/);
+  assert.match(out, /not stockouts and need no reorder/);
+});
+
+test('a known-tracking report drops the "we cannot tell" caveat', () => {
+  const out = render(
+    fixture({
+      lowStock: knownTracking([
+        { product_title: 'The Out of Stock Snowboard', variant_title: null, inventory_quantity: 0, inventory_tracked: true },
+      ]),
+    }),
+    OPTIONS
+  );
+  // Keeping it would be its own kind of dishonesty: the database now does
+  // record which is which.
+  assert.doesNotMatch(out, /does not yet record which is which/);
 });
 
 test('a truncated order list says so rather than reading as complete', () => {

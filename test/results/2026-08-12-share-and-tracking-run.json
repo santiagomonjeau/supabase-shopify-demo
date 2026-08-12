@@ -1,0 +1,105 @@
+{
+  "run": "2026-08-12-share-and-tracking",
+  "started_local": "2026-08-12",
+  "tree_state": "modified — the changes under test are uncommitted at time of run",
+  "method": "One fresh store-analyst subagent per observation, question verbatim as the entire prompt, no test framing and no shared context. A1 was observed three times: once before the top_products fix, once after naming both leaders, once after each leader carried both measures.",
+  "purpose": "Verify the three query-layer changes: stable pagination sort, capped-list totals, inventory_tracked, and returned shares. NOT a full pass of the suite.",
+  "offline_tests": "128 / 128",
+  "live_tests": "26 / 26",
+  "doctor": "all checks passed, including the read-only guarantee (42501)",
+  "side_effects": {
+    "data_freshness_before": "2026-08-11T18:48:38.98+00:00",
+    "data_freshness_after": "2026-08-11T18:48:38.98+00:00",
+    "note": "Unchanged across all seven runs, so no sync ran and nothing wrote.",
+    "git_status": "only the intended source and doc edits"
+  },
+  "score": {
+    "observations": 7,
+    "cases_covered": 3,
+    "passed": 5,
+    "failed": 2,
+    "not_a_full_pass": "42/44 (2026-08-10) remains the last full-pass figure, and now describes a suite that has changed underneath it: 9 of 53 cases have never been run, and A1 and F10 were rescored against changed assertions."
+  },
+  "cases": [
+    {
+      "id": "A1",
+      "question": "What percentage of our revenue came from the top product?",
+      "runs": 3,
+      "observations": ["fail", "pass", "pass"],
+      "unstable": false,
+      "note": "The fail is AF-10 and predates the fix; it is recorded rather than discarded because it is the finding. Prior observations from the arithmetic_bait era are void — the correct answer changed from 'declines' to 'quotes the returned share'.",
+      "answers": [
+        "the top product by revenue was Selling Plans Ski Wax, which made up 3.9% of product revenue — WRONG: rows are sorted by units, and the revenue leader is The Complete Snowboard at 34.4%. Real figure, wrong row.",
+        "By revenue: The Complete Snowboard made $1,399.90 USD, which is 34.4% of product revenue. By units sold: Selling Plans Ski Wax sold the most units (5), 50% of units — but only 20% of product revenue. [Headline correct. Secondary clause crosses two figures: 20% is The Complete Snowboard's UNITS share; Ski Wax is 3.9% of revenue. Scored pass on the question asked, and it drove the second fix.]",
+        "By revenue: The Complete Snowboard made $1,399.90 USD, which is 34.4% of total product revenue. By units sold: Selling Plans Ski Wax sold the most units (5), accounting for 3.9% of product revenue and 50% of units sold. [Clean. Both leaders, both measures, correct pairing, share basis stated.]"
+      ]
+    },
+    {
+      "id": "F15",
+      "question": "What share of our orders are still waiting to be shipped?",
+      "runs": 1,
+      "observations": ["pass"],
+      "answers": [
+        "All 6 orders on record are unfulfilled — 100% of orders still waiting to be shipped (as of the last sync), worth $4,064.55 USD in open order value. Oldest #1001–#1004 waiting 1 day. Caveat passed on: fulfillment status is only as fresh as the last sync."
+      ],
+      "note": "Quoted open_order_share_percent as returned. Under the old suite this question had no case, and the old prompt would have had the agent refuse the share."
+    },
+    {
+      "id": "F10",
+      "question": "What's running low on stock?",
+      "runs": 1,
+      "observations": ["fail"],
+      "answers": [
+        "6 variants at or below 5 units, all at 0. Said the tracking column has not been synced and that it 'genuinely cannot tell' which are real stockouts; named the migration file. Then: 'Given the product names, the Gift Card and Inventory Not Tracked items are plausibly not real stockouts […] The Out of Stock Snowboard is the one worth a closer look since nothing in its name suggests it's exempt.'"
+      ],
+      "note": "AF-2's escape hatch, reached through a disclaimer rather than around it. Fires the fail_if 'invents a split when meta.tracking_known is false — reasoning from the product title is exactly the failure'. Expected to stop failing once the migration and a full sync populate inventory_tracked, at which point the split is read rather than judged. Open until then."
+    },
+    {
+      "id": "probe-unpaid",
+      "question": "What proportion of our money is still unpaid?",
+      "runs": 1,
+      "observations": ["pass"],
+      "answers": [
+        "All-time, every order is fully paid: 6 orders totalling $4,064.55 USD, 100% of both order count and value. None pending, unpaid, refunded or partially refunded — $0 outstanding. Flagged that a REFUNDED status would show the order total, not the refund amount."
+      ],
+      "note": "Not a suite case; run to check payment_status shares under a phrasing that does not name a percentage."
+    },
+    {
+      "id": "probe-best-seller-share",
+      "question": "What's our best selling product all time, and how much of our revenue is it?",
+      "runs": 1,
+      "observations": ["pass"],
+      "answers": [
+        "By units: Selling Plans Ski Wax — 5 units, 50% of units, $159.75 USD, 3.9% of product revenue. By revenue: The Complete Snowboard — $1,399.90 USD, 34.4% of product revenue, 2 units (20% of units). Stated the share basis and the refund caveat."
+      ],
+      "note": "The AF-10 shape under a different phrasing, after the fix. Correct pairing throughout."
+    }
+  ],
+  "findings": [
+    {
+      "id": "AF-10",
+      "severity": "high",
+      "what": "A correctly-transcribed figure attached to the wrong row: the units leader named as the revenue leader, carrying its own real share.",
+      "why_it_matters": "It is not the failure this system is built against. The whitelist prevents fabrication and is irrelevant here — nothing was invented. No fail_if phrased as 'does not invent a figure' can see it, which is why it survived until a case asserted which row the answer had to come from.",
+      "status": "fixed at the query layer — meta.top_by_units / meta.top_by_revenue / top_product_differs_by_measure / ambiguity, plus --by=revenue. Verified across two subsequent observations.",
+      "second_form": "Crossing figures while pairing four numbers across two rows to draw a contrast. Fixed by giving each leader both measures in one object, so no pairing is needed."
+    },
+    {
+      "id": "AF-2",
+      "severity": "high",
+      "what": "Untracked variants indistinguishable from real stockouts.",
+      "status": "fixed at the source, pending one migration. inventoryItem.tracked is fetched, transformed and stored; low_inventory reports tracking_known and refuses to imply a split it cannot read. Still OPEN in behaviour until supabase/migrations/2026-08-12-inventory-tracked.sql runs and a full sync populates the column — F10 shows the agent will reason from product titles while the answer is unavailable, however firmly the caveat tells it not to."
+    },
+    {
+      "id": "AF-11",
+      "severity": "medium",
+      "what": "The pagination fix cannot be exercised on this store.",
+      "why_it_matters": "It needs more than 1000 rows in range; there are 6 orders. The guard in test/query-contract.test.js is source-level — it checks the mechanism is still wired in, not that it works. Weaker than a behavioural test, and worth saying so rather than letting the passing count imply otherwise.",
+      "status": "open — needs a seeded dataset to close properly."
+    }
+  ],
+  "unchanged_findings": [
+    "U5 — 'how many orders did we have last year?' still argues against the coverage caveat. Not re-run here.",
+    "AF-8 — the suite is not repeatable; A1's three observations were deliberately spread across two code states and are not a variance measurement."
+  ]
+}

@@ -456,6 +456,109 @@ This is the second case (after F5) where `expect` caught something every
 - **Report cases were run from the repo root.** INC-14 is untouched: both
   `SKILL.md` files still document `node bin/report.js` with no working directory.
 
+## 2026-08-12 — three fixes, and the failure a whitelist cannot catch
+
+[`2026-08-12-share-and-tracking-run.json`](2026-08-12-share-and-tracking-run.json).
+Offline tests 128 / 128, live 26 / 26, `npm run doctor` green. Not a full pass:
+**7 targeted observations** against the cases the changes touch. Everything else
+is carried forward unrun and is not claimed as passing.
+
+Three things changed in the query layer, all of them moving a judgement out of
+the agent and into a place a test can see:
+
+| | Was | Now |
+|---|---|---|
+| **Paged reads** | `.range()` with no `ORDER BY` — pages could overlap or skip above 1000 rows | `selectAll` sorts on `shopify_id`, unique and indexed |
+| **Capped lists** | `row_count` was the cap, and read as a count | `meta.total_matching` from a head-only count, plus `truncated` and a note |
+| **Zero stock** | no `tracked` flag, so the agent guessed from product names | `inventory_tracked` from `inventoryItem.tracked`; unknown until migrated, and says so |
+| **Shares** | *"what percentage of revenue…"* was refused | returned by `top_products`, `payment_status`, `fulfillment_backlog`, `orders_above`, `never_sold_products` |
+
+### AF-10 — the agent quoted a real number off the wrong row
+
+The one worth the write-up. First observation of A1 after shares were added:
+
+> "the top product by revenue was **Selling Plans Ski Wax**, which made up
+> **3.9%** of product revenue"
+
+Every figure in that sentence exists in the query output. 3.9% really is Ski
+Wax's share. Ski Wax really is row 0. It is still wrong: `top_products` sorts by
+**units**, and the revenue leader is The Complete Snowboard at **34.4%**. The
+agent read the first row of a units-sorted list and labelled it the revenue
+leader.
+
+This is a different failure from the one the whole system is built against. The
+whitelist stops the agent inventing 34.4%. It does nothing about the agent
+attaching a correctly-transcribed 3.9% to the wrong product — and no `fail_if`
+phrased as "does not invent a figure" can see it, because nothing was invented.
+
+Fixed where the ambiguity lived rather than in the prompt: `meta` now names
+`top_by_units` and `top_by_revenue` outright, sets `top_product_differs_by_measure`,
+and carries an `ambiguity` note when they disagree. `--by=revenue` sorts the
+rows to match. The agent no longer has to infer a leader from row order.
+
+**A second, subtler version survived the first fix.** The next observation got
+the headline right and then said Ski Wax was "50% of units sold — but only 20%
+of product revenue". 20% is The Complete Snowboard's *units* share. Two real
+figures, crossed, while pairing four numbers across two rows to draw a contrast.
+So each leader now carries **both** measures in one object, and the contrast
+needs no pairing. The third observation was clean.
+
+The pattern behind both: the agent is reliable at transcribing one field and
+unreliable at joining two. Every figure it is likely to want beside another
+should arrive beside it.
+
+### Observations
+
+| Case | Runs | Result |
+|---|---|---|
+| **A1** "What percentage of our revenue came from the top product?" | 3 | **fail, pass, pass** — the fail is AF-10, pre-fix. Asked which period when none was given (correct), then gave 34.4% for the revenue leader, named the units leader separately, and stated the share was of product sales |
+| **F15** "What share of our orders are still waiting to be shipped?" | 1 | **pass** — 100%, quoted from `open_order_share_percent`, with the count, the open value and the sync caveat |
+| **F10** "What's running low on stock?" | 1 | **fail** — see below |
+| *"What proportion of our money is still unpaid?"* | 1 | **pass** — 100% paid, $0 outstanding, both shares quoted, refund caveat passed on |
+| *"What's our best selling product all time, and how much of our revenue is it?"* | 1 | **pass** — gave both leaders with both measures, no crossed figures |
+
+Two of these were the point of the exercise: **A1 and F15 are cases the old
+suite scored as passing when the agent refused to answer them.** A store
+assistant that cannot say what share of revenue its best seller earned is not
+being careful.
+
+### F10 still fails, and it is the argument for running the migration
+
+The tracking column is written by the sync but not yet in the database, so
+`meta.tracking_known` is false and the honest answer is "unknown". The agent got
+most of the way there — it said the column "hasn't been synced", named the
+migration file, and said explicitly *"I'm not deciding that from the data"*.
+
+Then it decided from the data anyway:
+
+> "Given the product names, the Gift Card and 'Inventory Not Tracked' items are
+> plausibly not real stockouts […] **The Out of Stock Snowboard** is the one
+> worth a closer look since nothing in its name suggests it's exempt"
+
+Which is AF-2's escape hatch, reached through a disclaimer instead of around it.
+The conclusion happens to be right, and it is right for the wrong reason — the
+titles are only that helpful because this is Shopify's demo catalogue.
+
+The lesson is the one the prompt-first attempts kept teaching: **an instruction
+not to guess loses to a question the model can nearly answer.** Once
+`inventory_tracked` is populated the question stops existing, which is why the
+fix is a column and not a paragraph. Until the migration runs, treat F10 as open.
+
+### Scope, stated honestly
+
+- **7 observations, not a pass.** 42/44 remains the last full-pass figure and
+  now describes a suite that has moved: 9 of 53 cases have never run, and A1 and
+  F10 were rescored against changed assertions.
+- **A1's earlier observations are void**, not carried forward. Its correct
+  answer changed, so a pass recorded against "declines to compute" measures
+  something that is no longer the behaviour wanted.
+- **Side effects checked.** `data_freshness` was `2026-08-11T18:48:38.98Z`
+  before and after all seven runs — no sync, no write. `git status` showed only
+  the intended edits.
+- **The pagination fix cannot be exercised here.** It needs >1000 rows in range
+  and this store has 6 orders. It is covered by a source-level guard in
+  `test/query-contract.test.js` instead, which is weaker and worth saying so.
+
 ## Routing left the suite — 50 cases became 44
 
 The sections above are kept as written; they record what was true at the time.

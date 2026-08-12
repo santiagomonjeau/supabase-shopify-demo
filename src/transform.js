@@ -59,6 +59,19 @@ export function integer(value) {
   return Number.isFinite(n) ? Math.trunc(n) : null;
 }
 
+/**
+ * A real boolean, or null when Shopify did not say.
+ *
+ * `null` has to survive as null rather than collapsing to false. This backs
+ * `inventory_tracked`, where false means "Shopify does not count this stock"
+ * and null means "we do not know" — and treating the second as the first is how
+ * an unsynced row becomes a confident claim about a stockout.
+ */
+export function boolean(value) {
+  if (value === true || value === false) return value;
+  return null;
+}
+
 /** "#1001" -> 1001. Returns null for unusual naming schemes rather than guessing. */
 export function orderNumberFromName(name) {
   const match = /(\d+)\s*$/.exec(String(name ?? ''));
@@ -103,6 +116,10 @@ export function toVariantRows(node) {
     price: money(v.price),
     compare_at_price: money(v.compareAtPrice),
     inventory_quantity: integer(v.inventoryQuantity),
+    // Null when Shopify did not return it, never false — see boolean(). A
+    // variant that does not track inventory reports quantity 0 forever, and
+    // this is the only thing that distinguishes that from a real stockout.
+    inventory_tracked: boolean(v.inventoryItem?.tracked),
     position: integer(v.position),
     created_at: timestamp(v.createdAt, { field: 'variant.createdAt' }),
     updated_at: timestamp(v.updatedAt, { field: 'variant.updatedAt' }),

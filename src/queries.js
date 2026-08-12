@@ -17,20 +17,74 @@ import { reportConfig } from './config.js';
 /** PostgREST caps a response at 1000 rows by default. Never truncate silently. */
 const PAGE = 1000;
 
+/**
+ * Fetch every matching row, a page at a time.
+ *
+ * The `.order()` is not cosmetic and must not be removed. Each page is a
+ * separate HTTP request, so a separate SQL statement, and SQL guarantees no row
+ * order without ORDER BY. Without a stable sort key consecutive `.range()`
+ * windows can overlap or skip rows — most likely while the sync is writing to
+ * the same tables — and `revenue` would return a wrong total with exactly the
+ * confidence of a right one.
+ *
+ * `shopify_id` is the sort key everywhere because every table paged through
+ * here carries it, it is UNIQUE (so the order is total, with no ties left to
+ * the planner), and it is already indexed.
+ */
 async function selectAll(builderFactory) {
   const rows = [];
   for (let offset = 0; ; offset += PAGE) {
-    const { data, error } = await builderFactory().range(offset, offset + PAGE - 1);
+    const { data, error } = await builderFactory()
+      .order('shopify_id', { ascending: true })
+      .range(offset, offset + PAGE - 1);
     if (error) throw new Error(error.message);
     rows.push(...data);
     if (data.length < PAGE) return rows;
   }
 }
 
+/**
+ * How many rows match, without transferring any of them.
+ *
+ * `head: true` asks PostgREST for the count alone. This exists because
+ * `row_count` is the number of rows *returned*, which on a capped query is the
+ * cap — so a store that took 60 orders today would answer "50 orders" through a
+ * list query. That is not an invented number, which makes it worse: it is a
+ * true-looking one, and the agent would report it in good faith.
+ */
+async function countMatching(builder) {
+  const { count, error } = await builder;
+  if (error) throw new Error(error.message);
+  return count ?? 0;
+}
+
+/**
+ * Is this PostgREST error "that column does not exist"?
+ *
+ * Used so a query can ask for a column added by a later migration and still
+ * work — reporting the fact as unknown — against a database where the migration
+ * has not been run. Postgres raises 42703; PostgREST also has its own PGRST204
+ * for a column missing from its schema cache.
+ */
+export function isMissingColumn(error, column) {
+  if (!error) return false;
+  if (error.code === '42703' || error.code === 'PGRST204') return true;
+  return typeof error.message === 'string' && error.message.includes(column);
+}
+
 /** Sum money in integer cents; floats drift once you add enough of them. */
+function sumMoneyCents(rows, field) {
+  return rows.reduce((total, row) => total + Math.round(Number(row[field] ?? 0) * 100), 0);
+}
+
 function sumMoney(rows, field) {
-  const cents = rows.reduce((total, row) => total + Math.round(Number(row[field] ?? 0) * 100), 0);
-  return cents / 100;
+  return sumMoneyCents(rows, field) / 100;
+}
+
+/** A share as a percentage to one decimal, or null when there is no total. */
+function sharePercent(part, whole) {
+  if (!whole) return null;
+  return Math.round((part / whole) * 1000) / 10;
 }
 
 function round2(n) {
@@ -56,8 +110,8 @@ function round2(n) {
  * test/soft-delete.test.js, which fails if any other query reads a base table
  * directly.
  */
-function live(table, columns) {
-  return readClient().from(table).select(columns).is('deleted_at', null);
+function live(table, columns, options) {
+  return readClient().from(table).select(columns, options).is('deleted_at', null);
 }
 
 /** Reportable orders inside a range. The one way any query reaches order rows. */
@@ -172,15 +226,37 @@ export const QUERIES = {
     answers: ['which orders came in today?', 'show me this week’s orders', 'what was the biggest order?'],
     params: { range: 'required', limit: 'optional' },
     async run({ range, limit = 50 }) {
-      const { data, error } = await readClient()
-        .from('reportable_orders')
-        .select('name,created_at,total_price,currency,financial_status,fulfillment_status,customer_shopify_id')
-        .gte('created_at', range.from)
-        .lt('created_at', range.to)
+      const inWindow = (columns, options) =>
+        readClient()
+          .from('reportable_orders')
+          .select(columns, options)
+          .gte('created_at', range.from)
+          .lt('created_at', range.to);
+
+      // The true total first, so a capped list cannot be read as a count.
+      const total = await countMatching(inWindow('shopify_id', { count: 'exact', head: true }));
+
+      const { data, error } = await inWindow(
+        'name,created_at,total_price,currency,financial_status,fulfillment_status,customer_shopify_id'
+      )
+        // created_at is not unique — two orders can share a second — so the id
+        // breaks ties and keeps the page boundary deterministic.
         .order('created_at', { ascending: false })
+        .order('shopify_id', { ascending: false })
         .limit(limit);
       if (error) throw new Error(error.message);
-      return { rows: data };
+
+      return {
+        rows: data,
+        meta: {
+          total_matching: total,
+          returned: data.length,
+          limit,
+          caveat:
+            'This is a list, not a count. row_count is how many rows came back; total_matching ' +
+            'is how many orders are in the range. Quote total_matching when asked how many.',
+        },
+      };
     },
   },
 
@@ -221,28 +297,49 @@ export const QUERIES = {
     answers: ['what products did we add this week?', 'any new products today?'],
     params: { range: 'required', limit: 'optional' },
     async run({ range, limit = 100 }) {
-      const { data, error } = await live(
-        'products',
+      const inWindow = (columns, options) =>
+        live('products', columns, options).gte('created_at', range.from).lt('created_at', range.to);
+
+      const total = await countMatching(inWindow('shopify_id', { count: 'exact', head: true }));
+
+      const { data, error } = await inWindow(
         'title,handle,status,vendor,product_type,total_inventory,created_at'
       )
-        .gte('created_at', range.from)
-        .lt('created_at', range.to)
         .order('created_at', { ascending: false })
+        .order('shopify_id', { ascending: false })
         .limit(limit);
       if (error) throw new Error(error.message);
-      return { rows: data };
+
+      return {
+        rows: data,
+        meta: {
+          total_matching: total,
+          returned: data.length,
+          limit,
+        },
+      };
     },
   },
 
   top_products: {
-    description: 'Best-selling products in a date range, by units sold and revenue.',
-    answers: ['what sold best this week?', 'top products', 'which product made the most money?'],
-    params: { range: 'required', limit: 'optional' },
-    async run({ range, limit = 10 }) {
+    description:
+      'Best-selling products in a date range, by units sold and revenue, each with its share of the period’s product sales.',
+    answers: [
+      'what sold best this week?',
+      'top products',
+      'which product made the most money?',
+      'what percentage of revenue came from our top product?',
+    ],
+    params: { range: 'required', limit: 'optional', by: 'optional' },
+    async run({ range, limit = 10, by = 'units' }) {
+      if (by !== 'units' && by !== 'revenue') {
+        throw new Error(`--by must be "units" or "revenue" (got ${JSON.stringify(by)}).`);
+      }
+
       const orders = await selectAll(() =>
         readClient()
           .from('reportable_orders')
-          .select('shopify_id')
+          .select('shopify_id,total_price')
           .gte('created_at', range.from)
           .lt('created_at', range.to)
       );
@@ -268,11 +365,92 @@ export const QUERIES = {
         byProduct.set(key, bucket);
       }
 
+      // Totals across EVERY product that sold, computed before the list is cut
+      // to `limit` — otherwise the shares would be shares of the top ten, which
+      // is a different and much larger number wearing the same label.
+      const all = [...byProduct.values()];
+      const productRevenueCents = all.reduce((sum, p) => sum + p.revenue_cents, 0);
+      const unitsSold = all.reduce((sum, p) => sum + p.units_sold, 0);
+      const orderRevenueCents = all.length ? sumMoneyCents(orders, 'total_price') : 0;
+
+      const scored = all.map(({ revenue_cents, ...rest }) => ({
+        ...rest,
+        revenue: revenue_cents / 100,
+        // Returned rather than left to the agent. "The top product was 34% of
+        // revenue" is exactly the figure that gets divided out by hand, against
+        // whichever total was nearest, and quoted with confidence.
+        share_of_product_revenue_percent: sharePercent(revenue_cents, productRevenueCents),
+        share_of_units_percent: sharePercent(rest.units_sold, unitsSold),
+      }));
+
+      const byUnits = [...scored].sort((a, b) => b.units_sold - a.units_sold || b.revenue - a.revenue);
+      const byRevenue = [...scored].sort((a, b) => b.revenue - a.revenue || b.units_sold - a.units_sold);
+
+      // "The top product" is two different products whenever a cheap item
+      // outsells an expensive one, which is most stores most of the time. Both
+      // leaders are named here so nothing downstream has to infer one from the
+      // row order — reading row 0 and calling it the revenue leader is a wrong
+      // answer that looks like a transcription, and it is the failure this
+      // query saw the first time it returned a revenue share.
+      // Each leader carries BOTH measures, not just the one it leads on. The
+      // natural follow-up — "our best seller by units is only 4% of revenue" —
+      // otherwise sends the reader back into the rows to pair up four numbers
+      // by hand, and that is where they get crossed: observed 2026-08-12, an
+      // answer that quoted the units leader's share of *units* as its share of
+      // *revenue*. Every figure was real and none was invented; two were simply
+      // swapped. Putting the comparison in one object removes the step.
+      const leader = (row) =>
+        row
+          ? {
+              title: row.title,
+              units_sold: row.units_sold,
+              revenue: row.revenue,
+              share_of_units_percent: row.share_of_units_percent,
+              share_of_product_revenue_percent: row.share_of_product_revenue_percent,
+            }
+          : null;
+
+      const topByUnits = leader(byUnits[0]);
+      const topByRevenue = leader(byRevenue[0]);
+      const differ = Boolean(byUnits[0] && byRevenue[0] && byUnits[0].title !== byRevenue[0].title);
+
       return {
-        rows: [...byProduct.values()]
-          .map(({ revenue_cents, ...rest }) => ({ ...rest, revenue: revenue_cents / 100 }))
-          .sort((a, b) => b.units_sold - a.units_sold || b.revenue - a.revenue)
-          .slice(0, limit),
+        rows: (by === 'revenue' ? byRevenue : byUnits).slice(0, limit),
+        meta: {
+          currency: reportConfig().currency,
+          sorted_by: by,
+          top_by_units: topByUnits,
+          top_by_revenue: topByRevenue,
+          top_product_differs_by_measure: differ,
+          ...(differ
+            ? {
+                ambiguity:
+                  `"Top product" means two different products here: ${topByUnits.title} sold the ` +
+                  `most units, ${topByRevenue.title} made the most money. Say which measure you ` +
+                  `are using, or give both. Do not take the first row as "the top product" — the ` +
+                  `rows are sorted by ${by}, and calling that the leader on the other measure ` +
+                  `would be a wrong answer dressed as a quoted one.`,
+              }
+            : {}),
+          total_matching: all.length,
+          returned: Math.min(all.length, limit),
+          products_sold_in_range: all.length,
+          units_sold_in_range: unitsSold,
+          product_revenue_in_range: productRevenueCents / 100,
+          order_revenue_in_range: orderRevenueCents / 100,
+          share_denominator: 'product_revenue_in_range',
+          share_basis:
+            'Shares are of product_revenue_in_range — what the products themselves sold for, ' +
+            'summed over every product in the period, not just the ones listed. That is NOT ' +
+            'the same as order revenue: product revenue is line items only, so it excludes tax ' +
+            'and shipping and is normally the smaller figure. Both totals are given so the gap ' +
+            'is visible. When quoting a share, say it is a share of product sales, and never ' +
+            'divide a product revenue by order revenue — the two are different bases and the ' +
+            'result would be wrong in a way that looks plausible.',
+          caveat:
+            'Line-item revenue is net of line discounts and gross of refunds. A product deleted ' +
+            'from the catalogue after it sold still appears, keyed by its title.',
+        },
       };
     },
   },
@@ -346,40 +524,90 @@ export const QUERIES = {
   },
 
   low_inventory: {
-    description: 'Product variants at or below an inventory threshold.',
+    description:
+      'Product variants at or below an inventory threshold, each saying whether Shopify actually tracks its stock — so a real stockout can be told apart from a variant that simply does not count inventory.',
     answers: ['what is running low?', 'which products are out of stock?'],
-    params: { threshold: 'optional' },
-    async run({ threshold = 5 }) {
+    params: { threshold: 'optional', limit: 'optional' },
+    async run({ threshold = 5, limit = 100 }) {
       // Embed the parent product's title. Without it the only identifier is
       // product_shopify_id, which is a Shopify gid — useless to the person
       // asking, who wants to know which product to reorder.
-      const { data, error } = await live(
-        'product_variants',
-        'title,sku,inventory_quantity,price,product_shopify_id,product:products(title,status)'
-      )
-        .lte('inventory_quantity', threshold)
-        .order('inventory_quantity', { ascending: true })
-        .limit(100);
+      const COLUMNS =
+        'title,sku,inventory_quantity,price,product_shopify_id,product:products(title,status)';
+
+      const atOrBelow = (columns, options) =>
+        live('product_variants', columns, options).lte('inventory_quantity', threshold);
+
+      const total = await countMatching(atOrBelow('shopify_id', { count: 'exact', head: true }));
+
+      const fetch = (columns) =>
+        atOrBelow(columns)
+          .order('inventory_quantity', { ascending: true })
+          // Every row that matters is at 0, so inventory_quantity leaves the
+          // order among them entirely to the planner. The id settles it.
+          .order('shopify_id', { ascending: true })
+          .limit(limit);
+
+      // The tracking flag is a later addition to the schema. If the migration
+      // has not been run the query still works and says the split is unknown,
+      // rather than failing or — far worse — quietly implying every 0 is a
+      // stockout. See supabase/migrations/2026-08-12-inventory-tracked.sql.
+      let schemaNote = null;
+      let { data, error } = await fetch(`${COLUMNS},inventory_tracked`);
+      if (error && isMissingColumn(error, 'inventory_tracked')) {
+        schemaNote =
+          'The database has no inventory_tracked column yet, so a 0 here cannot be told apart ' +
+          'from a variant that does not track inventory. Run ' +
+          'supabase/migrations/2026-08-12-inventory-tracked.sql and then a full sync ' +
+          '(`node bin/sync.js`) to populate it.';
+        ({ data, error } = await fetch(COLUMNS));
+      }
       if (error) throw new Error(error.message);
 
-      const rows = data.map(({ product, title, ...rest }) => ({
+      const rows = data.map(({ product, title, inventory_tracked, ...rest }) => ({
         product_title: product?.title ?? null,
         product_status: product?.status ?? null,
         // Shopify names the sole variant of a simple product "Default Title";
         // repeating that back adds nothing.
         variant_title: title === 'Default Title' ? null : title,
+        // true  — Shopify counts stock here, so 0 is a genuine stockout.
+        // false — it does not, so 0 carries no meaning at all.
+        // null  — not synced yet. Unknown, and not to be guessed at.
+        inventory_tracked: inventory_tracked ?? null,
         ...rest,
       }));
+
+      const unknown = rows.filter((r) => r.inventory_tracked === null).length;
+      const untracked = rows.filter((r) => r.inventory_tracked === false).length;
+      const stockouts = rows.filter(
+        (r) => r.inventory_tracked === true && (r.inventory_quantity ?? 0) <= 0
+      ).length;
 
       return {
         rows,
         meta: {
           threshold,
+          total_matching: total,
+          returned: rows.length,
+          tracking_known: unknown === 0,
+          tracked_count: rows.length - untracked - unknown,
+          untracked_count: untracked,
+          unknown_tracking_count: unknown,
+          genuine_stockout_count: unknown === 0 ? stockouts : null,
+          ...(schemaNote ? { schema_note: schemaNote } : {}),
           caveat:
-            'Shopify reports inventory_quantity 0 for variants that do not track inventory ' +
-            '(gift cards, made-to-order items), and the sync does not record whether tracking ' +
-            'is on. A row at 0 may therefore be untracked rather than out of stock. Say so ' +
-            'rather than presenting every 0 as a stockout.',
+            (unknown === 0
+              ? 'Each row carries inventory_tracked, read from Shopify. false means the variant ' +
+                'does not track inventory at all (gift cards, made-to-order items), so its 0 is ' +
+                'not a stockout and it does not need reordering — report those separately. Only ' +
+                'a row with inventory_tracked true and 0 on hand is out of stock. This split ' +
+                'comes from the database: quote it as given and do not reclassify a row yourself.'
+              : 'Shopify reports inventory_quantity 0 both for a real stockout and for variants ' +
+                'that do not track inventory (gift cards, made-to-order items). Rows with ' +
+                'inventory_tracked null have not been synced since that flag was added, so ' +
+                'which is which is UNKNOWN for them. Say so. Do not decide it from the product ' +
+                'title or from anything else — the database holds nothing to decide it on.') +
+            ' Stock levels are as of the last sync, not live.',
         },
       };
     },
@@ -474,6 +702,7 @@ export const QUERIES = {
           ...(threshold === undefined ? {} : { threshold, threshold_unit: 'days of cover' }),
           variants_sold_in_range: rows.length,
           matching_variant_count: matching.length,
+          total_matching: matching.length,
           returned: Math.min(matching.length, limit),
           units_sold_on_variants_no_longer_in_catalogue: unlinkedUnits,
           variants_sold_then_removed: soldButGone,
@@ -521,7 +750,9 @@ export const QUERIES = {
           amount,
           currency: reportConfig().currency,
           matching_order_count: above.length,
+          total_matching: above.length,
           orders_in_range: rows.length,
+          share_of_orders_percent: sharePercent(above.length, rows.length),
           returned: Math.min(above.length, limit),
           comparison: `total_price > ${amount} (strictly greater; an order of exactly ${amount} is not counted)`,
           caveat: 'Order totals are gross. Refunds are not subtracted.',
@@ -658,8 +889,9 @@ export const QUERIES = {
       }
 
       const now = Date.now();
-      const open = orders
-        .filter((o) => (o.fulfillment_status ?? 'UNFULFILLED') !== 'FULFILLED')
+      const isOpen = (o) => (o.fulfillment_status ?? 'UNFULFILLED') !== 'FULFILLED';
+      const openOrders = orders.filter(isOpen);
+      const open = openOrders
         .sort((a, b) => new Date(a.created_at) - new Date(b.created_at))
         .slice(0, limit)
         .map((o) => ({
@@ -671,9 +903,20 @@ export const QUERIES = {
         rows: open,
         meta: {
           by_fulfillment_status: byStatus,
+          // Shares are returned, not left to be divided out: "how much of the
+          // backlog" is the natural follow-up to "how big is the backlog".
+          by_fulfillment_status_share_percent: Object.fromEntries(
+            Object.entries(byStatus).map(([status, count]) => [
+              status,
+              sharePercent(count, orders.length),
+            ])
+          ),
           orders_in_range: orders.length,
-          open_order_count: orders.filter((o) => (o.fulfillment_status ?? 'UNFULFILLED') !== 'FULFILLED')
-            .length,
+          open_order_count: openOrders.length,
+          open_order_share_percent: sharePercent(openOrders.length, orders.length),
+          open_order_value: sumMoney(openOrders, 'total_price'),
+          total_matching: openOrders.length,
+          returned: open.length,
           currency: reportConfig().currency,
           caveat:
             'waiting_days is measured from now, but fulfillment status is only as fresh as the ' +
@@ -704,13 +947,23 @@ export const QUERIES = {
         byStatus.set(status, bucket);
       }
 
+      const totalValueCents = sumMoneyCents(orders, 'total_price');
+
       return {
         rows: [...byStatus.values()]
-          .map(({ value_cents, ...rest }) => ({ ...rest, value: value_cents / 100 }))
+          .map(({ value_cents, ...rest }) => ({
+            ...rest,
+            value: value_cents / 100,
+            // "How much of our money is still unpaid?" is a share question, and
+            // a share the agent works out itself is a share it can get wrong.
+            share_of_orders_percent: sharePercent(rest.order_count, orders.length),
+            share_of_value_percent: sharePercent(value_cents, totalValueCents),
+          }))
           .sort((a, b) => b.value - a.value),
         meta: {
           currency: reportConfig().currency,
           orders_in_range: orders.length,
+          total_value: totalValueCents / 100,
           caveat:
             'A REFUNDED status shows the order total, not the amount refunded — refund amounts ' +
             'are not stored. Cancelled and test orders are excluded entirely, so they appear ' +
@@ -773,6 +1026,8 @@ export const QUERIES = {
             currency,
             variant_count: variants.length,
             marked_down_count: marked.length,
+            marked_down_share_percent: sharePercent(marked.length, variants.length),
+            total_matching: marked.length,
             returned: Math.min(marked.length, limit),
             range_ignored:
               'This is the catalogue as of the last sync, not a period. Any range passed does not apply.',
@@ -1096,6 +1351,8 @@ export const QUERIES = {
           product_count: products.length,
           sold_product_count: sold.size,
           unsold_product_count: unsold.length,
+          unsold_share_percent: sharePercent(unsold.length, products.length),
+          total_matching: unsold.length,
           returned: Math.min(unsold.length, limit),
           caveat:
             'Includes draft and archived products, which were never on sale — check the status ' +
@@ -1301,11 +1558,26 @@ export async function runQuery(name, opts = {}) {
   const { rows, meta } = await query.run({ ...options, range });
   const info = await freshness();
 
+  // `row_count` counts the rows returned, which on a capped query is the cap.
+  // Any query that knows its true total reports it as `meta.total_matching`,
+  // and the mismatch is surfaced here rather than left for the reader to spot,
+  // because "50" is a true-looking number and would be quoted in good faith.
+  const truncated = typeof meta?.total_matching === 'number' && meta.total_matching > rows.length;
+
   return {
     query: name,
     as_of: info.last_successful_sync_at,
     range,
     row_count: rows.length,
+    ...(truncated
+      ? {
+          truncated: true,
+          truncation_note:
+            `This list was cut short: ${rows.length} row(s) shown of ${meta.total_matching} that match. ` +
+            `row_count is NOT the answer to "how many" — use meta.total_matching, and say the list ` +
+            `is partial. Ask for more with --limit if the rest are needed.`,
+        }
+      : {}),
     rows,
     ...(meta ? { meta } : {}),
     ...(rows.length === 0
