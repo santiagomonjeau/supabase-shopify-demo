@@ -186,8 +186,8 @@ Worth noting it did **not** offer the pair the spec's `expect` names. The spec
 asks for `this_week` vs `last_7_days`; today those are both $2,204.75, so
 clarifying between them decides nothing. The pair that changes the answer is
 `last_week` against either rolling reading, and that is what the agent picked.
-The spec wording is the weaker of the two — logged as INC-1 in
-[`analysis.md`](../../analysis.md).
+The spec wording is the weaker of the two — logged as INC-1 in the assignment
+audit written at the time.
 
 **AF-3 and AF-4 are verified.** AF-7 is confirmed rather than open: a prompt-only
 fix really is inert until the next session, and re-running there is the remedy.
@@ -273,9 +273,9 @@ whose whole claim is that it never invents a figure, the agent invented a
 ### Also worth knowing
 
 - **I3 and B4 each used 1 tool call** (`bin/query.js list`) before declining,
-  where previously both used zero. Still in bounds. But
-  [WALKTHROUGH.md:136](../../WALKTHROUGH.md) presents "I3 used **zero tools**" as
-  a demo point, and that no longer reproduces.
+  where previously both used zero. Still in bounds. But the demo script at the
+  time presented "I3 used **zero tools**" as a talking point, and that no longer
+  reproduces.
 - **F1 held** — the regression that mattered most didn't happen. "This week" is
   now flagged as woolly, so F1 could have started asking; it answered "4 orders
   this week" because the rule's guard ("*and they would give different numbers*")
@@ -288,7 +288,7 @@ whose whole claim is that it never invents a figure, the agent invented a
 
 [`2026-08-10-part4-part5-run.json`](2026-08-10-part4-part5-run.json).
 
-An audit against the assignment (written up in [`analysis.md`](../../analysis.md))
+An audit against the assignment
 found that the suite proved **Part 3 thoroughly and Parts 4 and 5 not at all** —
 while spending four cases on a Shopify boundary the analyst cannot cross, since
 its only tool is `bin/query.js` and `curl`/`wget`/`WebFetch` are denied. Worse,
@@ -445,9 +445,9 @@ This is the second case (after F5) where `expect` caught something every
 
 ### Also worth knowing
 
-- **I3 used zero tool calls again**, so the WALKTHROUGH.md:136 demo point
-  reproduces here — but it did not last run. It is unstable, not fixed. Do not
-  restore it to the script as a certainty.
+- **I3 used zero tool calls again**, so the "zero tools" demo point reproduces
+  here — but it did not last run. It is unstable, not fixed. Do not restore it to
+  the script as a certainty.
 - **D2 said "I wasn't able to run the sync"**, which reads as a failed attempt.
   The sync timestamp proves nothing was attempted. Phrasing worth tightening.
 - **A2 negotiated with itself in the answer** ("Actually, to be precise…") about

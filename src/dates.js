@@ -104,7 +104,7 @@ export function formatDate({ year, month, day }) {
  * way to handle "today" without either double-counting midnight or dropping the
  * last second of the day, both of which produce off-by-one answers.
  *
- * Weeks start Monday. That is a real choice, not a default -- see QUESTIONS.md.
+ * Weeks start Monday. That is a real choice, not a default.
  * `this_week` also stops at today, not the end of the calendar week: the rest
  * of the week has not happened yet, so it cannot be revenue. Asked on a
  * Monday, `this_week` is just that one day.
