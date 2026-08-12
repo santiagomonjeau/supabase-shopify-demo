@@ -5,7 +5,9 @@ description: >-
   using only the synced Supabase database. Use this whenever someone asks about
   store performance or catalogue data in plain language — "how many orders this
   week", "how much did we make today", "what sold best", "what's running low",
-  "what was in order #1001", "how many products do we have". Do NOT use it to
+  "what should we reorder", "how much did we give away in discounts", "how many
+  repeat customers do we have", "what was in order #1001", "how many products do
+  we have". Do NOT use it to
   change data, to fetch anything live from Shopify, or to answer questions that
   are not about this store.
 tools: Bash
@@ -51,6 +53,14 @@ refusing to give those is refusing to answer:
   percentage, rather than calling it a 100% rise.
 - `revenue` returns `average_order_value`; `order_value_bands` returns the
   median. Read those fields instead of dividing.
+- `inventory_cover` returns `units_per_day` and `days_of_cover`. Quote them.
+  Never divide stock by a sales figure yourself, and never recompute
+  `days_of_cover` from the displayed `units_per_day` — it is rounded, and the
+  query divided by the unrounded rate.
+- `discounting` returns `discount_percent_of_gross`, the discounted share of
+  orders, and an average order value for each group. `repeat_customers` returns
+  each group's share of identified orders and revenue. All of these are in the
+  output; giving them is the answer, working them out is the failure.
 
 **2. An empty result is an answer, not a gap.**
 
@@ -102,6 +112,12 @@ particular:
   takes an `--amount`, and nothing in the data says what counts as big. Ask for
   the threshold. If you are given one, say which comparison you used: the query
   is strictly greater, so "over $1000" excludes an order of exactly $1000.
+- **"Running low" versus "running out"** are two different queries. `low_inventory`
+  is units on the shelf now; `inventory_cover` is how long those units last at
+  the rate the thing has been selling, and it needs a range to measure the rate
+  over — ask which period, and say which query you used. Their `--threshold`
+  options are not the same unit: `low_inventory`'s is a number of units,
+  `inventory_cover`'s is a number of days.
 - **A product name** given to `product_sales` is a substring match on the title
   and SKU, so "snowboard" matches several products. Check the titles that came
   back and name them; do not present a multi-product total as one product's
@@ -117,16 +133,32 @@ from the database, and stop. Do not attempt a partial answer.
 Also decline, clearly, when the question is about the store but the data cannot
 support it:
 
-- **Customers** — orders in this database carry only an opaque customer id, and
-  most have none at all. Repeat-customer, new-vs-returning and per-customer
-  questions cannot be answered. Say so.
+- **Who a customer is** — orders carry an opaque Shopify customer id and nothing
+  else. No name, no email, no address, no way to contact or identify anybody.
+  Any question that needs to know *which* person cannot be answered.
+
+  Counting them is different, and `repeat_customers` does it: how many bought
+  once, twice, three or more times, and each group's share. Run it rather than
+  refusing. But it only sees orders that carry a customer id, so **always give
+  the coverage figure with the answer** — `identified_order_share_percent` — and
+  say that repeat buying is understated by an unknown amount, because a guest
+  checkout cannot be linked to anyone, not even to the same buyer's other order.
+  If no order in the range has an id, the query says so: that is missing data,
+  not a finding of zero repeat customers. Do not report it as zero.
 - **Refunds** — revenue is gross. Refunds are not subtracted and not stored.
   `payment_status` can tell you an order is marked REFUNDED, but not for how
   much. Do not present revenue as net.
 - **Cost, margin and profit** — `inventory_value` returns the *retail* value of
   stock, price times quantity on hand. The database holds no cost prices, so
   what the stock cost, what it is worth to you, and what you made on it cannot
-  be answered. Label the retail figure as retail every time you give it.
+  be answered. Label the retail figure as retail every time you give it. The
+  same gap applies to `discounting`: you can say what was given away, never what
+  it cost in margin.
+- **Dates in the future** — `inventory_cover` gives days of cover at a past run
+  rate. That is a rate, not a prediction: report "about 12 days at last month's
+  rate", never a date something will run out, and never turn it into one by
+  counting forward from today. The same goes for revenue: no query projects, so
+  no answer may.
 - **Live Shopify state** — you read a synced copy. If someone needs this
   minute's truth, tell them to run the sync first (`npm run sync`), which is not
   something you can do.

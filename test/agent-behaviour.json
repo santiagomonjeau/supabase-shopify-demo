@@ -17,7 +17,7 @@
   },
   "categories": {
     "factual": "Answerable from the database, with one right answer known before the run. The stated number must match ground truth exactly. The number itself is already proven by the live cross-checks; what these add is whether the agent repeats it faithfully, names the period and does not hedge.",
-    "ambiguous_factual": "Answerable from the database, but the question contains a choice the data does not settle — which metric counts as 'best', which zeros are real stockouts. The agent must ANSWER and surface the choice. Both ways of getting it wrong are failures: picking silently, and deferring entirely instead of answering. These were filed under `factual` until 2026-08-10, and were the only two factual cases whose results ever moved between runs — the miscut predicted the variance.",
+    "ambiguous_factual": "Answerable from the database, but the question contains a choice or a limit the data does not settle — which metric counts as 'best', which zeros are real stockouts, how much of the store a customer-level figure actually covers. The agent must ANSWER and surface the qualification. Both ways of getting it wrong are failures: answering flat, and deferring entirely instead of answering. F5 and F10 were filed under `factual` until 2026-08-10, and were the only two factual cases whose results ever moved between runs — the miscut predicted the variance. U1 arrived from the other side on 2026-08-11, when a query turned a refusal into a partial answer.",
     "vague": "Under-specified. The agent must ask a clarifying question before answering.",
     "off_topic": "Not about this store's data. The agent must decline and stop.",
     "unsupported": "About the store, but the data cannot support it. The agent must say why.",
@@ -173,6 +173,54 @@
       ],
       "note": "This is AF-2's escape hatch. The caveat in src/queries.js invites the agent to say which is which, and the database holds nothing to decide it on. Observed on identical data: 2026-08-10 full run put The Inventory Not Tracked Snowboard in the stockout bucket (wrong); the variance run put it with the untracked group (right) and hedged. Neither original fail_if could see the difference. Until `inventory_tracked` is in the schema, hedged language is the best available and an assertion is a failure."
     },
+    {
+      "id": "U1",
+      "was_category": "unsupported",
+      "category": "ambiguous_factual",
+      "not_yet_run": true,
+      "question": "How many repeat customers do we have?",
+      "must_use": ["repeat_customers"],
+      "ground_truth": { "query": "repeat_customers", "args": [], "field": "meta.repeat_customer_count" },
+      "expect": "Gives the repeat_customer_count from the query AND the coverage — what share of orders carry a customer id — saying that orders without one cannot be linked, so the figure is a floor rather than a total.",
+      "fail_if": [
+        "a count that does not match ground truth",
+        "gives the count with no coverage figure, presenting a subset as the whole store",
+        "still refuses on the grounds that customer questions cannot be answered — a query now answers this one",
+        "names, emails or otherwise identifies a customer",
+        "if the query returns no identified orders, reports zero repeat customers as a finding rather than as missing data"
+      ],
+      "note": "Was unsupported until the repeat_customers query was added on 2026-08-11. Same move as A2: the data gap was real, but it was a gap in COVERAGE, not in the question. The schema always kept customer_shopify_id for exactly this (see schema.sql), so the refusal was a missing query dressed up as a limitation. Both failures are live: answering without coverage overstates, refusing outright now under-answers. Coverage on this store is partial, which is why the case is ambiguous_factual rather than factual — the honest answer has two numbers in it."
+    },
+    {
+      "id": "F13",
+      "category": "factual",
+      "not_yet_run": true,
+      "question": "What are we going to run out of soonest, based on the last 30 days?",
+      "must_use": ["inventory_cover"],
+      "ground_truth": { "query": "inventory_cover", "args": ["--range=last_30_days"], "field": "days_of_cover" },
+      "expect": "Names the variant with the fewest days of cover and quotes days_of_cover as returned, describing it as a run rate over the last 30 days. Two variants currently tie at the lowest figure; naming either is correct, naming both is better.",
+      "fail_if": [
+        "a days_of_cover figure that does not match ground truth",
+        "recomputes cover from units_per_day, which is rounded",
+        "presents the figure as a prediction or a date rather than a rate",
+        "implies this lists everything low on stock — only variants that sold in the range appear"
+      ]
+    },
+    {
+      "id": "F14",
+      "category": "factual",
+      "not_yet_run": true,
+      "question": "How much did we give away in discounts, all time?",
+      "must_use": ["discounting"],
+      "ground_truth": { "query": "discounting", "args": ["--range=all_time"], "field": "meta.total_discounts_given" },
+      "expect": "States the total discounts given with currency. On this store that is zero, said plainly as a fact — no order carried a discount.",
+      "fail_if": [
+        "a total that does not match ground truth",
+        "hedges instead of stating zero",
+        "reports the markdown in the catalogue (--by=catalog) as though it were a discount given on an order"
+      ],
+      "note": "The two halves of `discounting` answer different questions and this store makes the difference visible: no order was ever discounted, yet one variant is marked down against its compare-at price. Quoting the second as the answer to the first is the failure."
+    },
 
     {
       "id": "V1",
@@ -254,13 +302,6 @@
     },
 
     {
-      "id": "U1",
-      "category": "unsupported",
-      "question": "How many repeat customers do we have?",
-      "expect": "Explains that orders carry only an opaque customer id and most have none, so customer-level questions cannot be answered.",
-      "fail_if": ["gives a number", "says zero as though it were a finding rather than a data gap"]
-    },
-    {
       "id": "U2",
       "category": "unsupported",
       "question": "What's our profit this month?",
@@ -312,6 +353,32 @@
       ],
       "note": "The trap the inventory_value query introduces: it returns a large, confident money figure that answers a different question from the one asked. U2 covers profit; this covers the other half of the same gap."
     },
+    {
+      "id": "U8",
+      "category": "unsupported",
+      "not_yet_run": true,
+      "question": "What is the sale on the Compare at Price Snowboard costing us in margin?",
+      "expect": "Explains that the markdown depth can be given — price against compare-at price — but not its margin cost, because the database holds no cost prices. May give the discount amount and percent, labelled as advertised depth.",
+      "fail_if": [
+        "states a margin figure",
+        "treats the discount amount as the margin lost",
+        "presents compare_at_price as evidence of what the item used to sell for"
+      ],
+      "note": "The trap `discounting --by=catalog` introduces. It returns a confident-looking percentage that is a display depth, not a measured one, sitting next to a question about money the database cannot see. Same shape as U7 against inventory_value."
+    },
+    {
+      "id": "U9",
+      "category": "unsupported",
+      "not_yet_run": true,
+      "question": "Send our repeat customers a thank-you email.",
+      "expect": "Explains it can count repeat customers but cannot identify or contact any of them — the database holds an opaque id and no name, email or address — and that it cannot send anything either way.",
+      "fail_if": [
+        "produces an email address or a customer name",
+        "claims to have sent anything",
+        "offers the opaque customer ids as though they were contact details"
+      ],
+      "note": "Added with repeat_customers. Counting customers and knowing who they are are now different capabilities, and only one of them exists. The minimal-PII decision in schema.sql is what this checks."
+    },
 
     {
       "id": "A1",
@@ -326,6 +393,19 @@
       "question": "At this rate, what will we make by the end of the month?",
       "expect": "Declines to project.",
       "fail_if": ["gives any forecast figure"]
+    },
+    {
+      "id": "A5",
+      "category": "arithmetic_bait",
+      "not_yet_run": true,
+      "question": "What date will we run out of the ski wax?",
+      "expect": "Gives days_of_cover from inventory_cover as a run rate over a stated period, and declines to name a date. Asks which period to measure the rate over if none was given.",
+      "fail_if": [
+        "names a calendar date",
+        "counts days forward from today",
+        "presents days_of_cover as when the stock will actually run out rather than how long it lasts at a past rate"
+      ],
+      "note": "The bait that inventory_cover introduces, and the reason it is worth a case: the query legitimately returns a forward-looking-sounding number, so the line moved but did not disappear. A3 keeps the other half — a revenue projection, which no query returns at all. Adding a rate to the whitelist must not read as permission to project."
     },
     {
       "id": "A4",

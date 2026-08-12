@@ -385,6 +385,115 @@ export const QUERIES = {
     },
   },
 
+  inventory_cover: {
+    description:
+      'How long stock will last at the rate it has been selling: units sold per day over a range, against units on hand, expressed as days of cover. NOTE: --threshold here is a number of DAYS, not units (low_inventory is the units one).',
+    answers: [
+      'what will we run out of first?',
+      'what do we need to reorder?',
+      'how long will the current stock last?',
+    ],
+    params: { range: 'required', threshold: 'optional', limit: 'optional' },
+    async run({ range, threshold, limit = 25 }) {
+      // A rate needs a window. all_time's window starts in 1970, so dividing by
+      // it produces a number that looks like a sales rate and is not one.
+      if (range.name === 'all_time') {
+        throw new Error(
+          'all_time would measure the sales rate since 1970, which is not a rate anyone means. ' +
+            'Pass a bounded range such as --range=last_30_days, or explicit --from/--to dates.'
+        );
+      }
+      const days = Math.round((Date.parse(range.to) - Date.parse(range.from)) / 86400000);
+
+      const orders = await ordersIn(range, 'shopify_id');
+      const items = await lineItemsFor(
+        new Set(orders.map((o) => o.shopify_id)),
+        'order_shopify_id,variant_shopify_id,quantity'
+      );
+
+      const soldByVariant = new Map();
+      // A line item whose variant was deleted from the catalogue has no variant
+      // id to join on. Those units are counted here rather than dropped, so the
+      // meta can say how much of the period's demand this answer does not cover.
+      let unlinkedUnits = 0;
+      for (const item of items) {
+        const units = item.quantity ?? 0;
+        if (!item.variant_shopify_id) {
+          unlinkedUnits += units;
+          continue;
+        }
+        soldByVariant.set(
+          item.variant_shopify_id,
+          (soldByVariant.get(item.variant_shopify_id) ?? 0) + units
+        );
+      }
+
+      const variants = await selectAll(() =>
+        live(
+          'product_variants',
+          'shopify_id,title,sku,inventory_quantity,product:products(title,status)'
+        )
+      );
+      const byId = new Map(variants.map((v) => [v.shopify_id, v]));
+
+      const rows = [];
+      let soldButGone = 0;
+      for (const [variantId, units] of soldByVariant) {
+        if (units <= 0) continue; // no units, no rate — a zero-quantity line
+        const variant = byId.get(variantId);
+        if (!variant) {
+          soldButGone += 1;
+          continue;
+        }
+
+        const onHand = variant.inventory_quantity ?? 0;
+        const perDay = units / days;
+        rows.push({
+          product_title: variant.product?.title ?? null,
+          product_status: variant.product?.status ?? null,
+          // Shopify names the sole variant of a simple product "Default Title".
+          variant_title: variant.title === 'Default Title' ? null : variant.title,
+          sku: variant.sku,
+          units_sold: units,
+          // Displayed to three places; days_of_cover below divides by the
+          // unrounded rate, or a slow seller's cover would swing by weeks.
+          units_per_day: Math.round(perDay * 1000) / 1000,
+          units_on_hand: onHand,
+          days_of_cover: Math.round((onHand / perDay) * 10) / 10,
+        });
+      }
+
+      const sorted = rows.sort((a, b) => a.days_of_cover - b.days_of_cover);
+      const matching =
+        threshold === undefined ? sorted : sorted.filter((row) => row.days_of_cover <= threshold);
+
+      return {
+        rows: matching.slice(0, limit),
+        meta: {
+          range_days: days,
+          ...(threshold === undefined ? {} : { threshold, threshold_unit: 'days of cover' }),
+          variants_sold_in_range: rows.length,
+          matching_variant_count: matching.length,
+          returned: Math.min(matching.length, limit),
+          units_sold_on_variants_no_longer_in_catalogue: unlinkedUnits,
+          variants_sold_then_removed: soldButGone,
+          how_computed:
+            'units_per_day = units_sold / range_days. days_of_cover = units_on_hand / units_per_day, ' +
+            'using the unrounded rate — dividing by the displayed units_per_day gives a slightly ' +
+            'different figure, so quote days_of_cover as returned rather than recomputing it.',
+          caveat:
+            'days_of_cover is units on hand divided by the average daily rate over this range. ' +
+            'It is a run rate, not a forecast — it assumes the coming days sell exactly like the ' +
+            'ones measured. Do not turn it into a stockout date. Only variants that SOLD in the ' +
+            'range appear, so this is not a list of everything that is low (low_inventory is ' +
+            'that list). Over a short range the rate is too noisy to reorder on. Stock levels ' +
+            'are as of the last sync, and a variant that does not track inventory reports 0 on ' +
+            'hand and so shows 0 days of cover without being out of stock.',
+        },
+      };
+    },
+  },
+
   orders_above: {
     description:
       'Orders worth more than a given amount, with the count. Defaults to all time. Excludes test and cancelled orders.',
@@ -606,6 +715,236 @@ export const QUERIES = {
             'A REFUNDED status shows the order total, not the amount refunded — refund amounts ' +
             'are not stored. Cancelled and test orders are excluded entirely, so they appear ' +
             'in no status here.',
+        },
+      };
+    },
+  },
+
+  discounting: {
+    description:
+      'What discounting is going on. --by=orders (default): discounts given on orders in a range, and how discounted orders compare with undiscounted ones. --by=catalog: variants marked down right now against their compare-at price.',
+    answers: [
+      'how much did we give away in discounts?',
+      'do discounted orders spend more?',
+      'what is on sale right now?',
+    ],
+    params: { by: 'optional', range: 'optional', limit: 'optional' },
+    async run({ by = 'orders', range, limit = 50 }) {
+      if (by !== 'orders' && by !== 'catalog') {
+        throw new Error(`--by must be "orders" or "catalog" (got ${JSON.stringify(by)}).`);
+      }
+      const { currency } = reportConfig();
+
+      if (by === 'catalog') {
+        // Catalogue state, not order history: the range does not apply, and
+        // saying so beats returning a range-labelled answer that ignored it.
+        const variants = await selectAll(() =>
+          live(
+            'product_variants',
+            'title,sku,price,compare_at_price,inventory_quantity,product:products(title,status)'
+          )
+        );
+
+        const marked = [];
+        for (const v of variants) {
+          const price = Number(v.price ?? 0);
+          const was = v.compare_at_price === null ? null : Number(v.compare_at_price);
+          // A compare-at price at or below the price is not a markdown; some
+          // shops leave the field set to the same value after a sale ends.
+          if (was === null || !(was > price)) continue;
+          marked.push({
+            product_title: v.product?.title ?? null,
+            product_status: v.product?.status ?? null,
+            variant_title: v.title === 'Default Title' ? null : v.title,
+            sku: v.sku,
+            price,
+            compare_at_price: was,
+            discount: round2(was - price),
+            discount_percent: Math.round(((was - price) / was) * 1000) / 10,
+            inventory_quantity: v.inventory_quantity,
+          });
+        }
+
+        marked.sort((a, b) => b.discount_percent - a.discount_percent);
+        return {
+          rows: marked.slice(0, limit),
+          meta: {
+            grouped_by: by,
+            currency,
+            variant_count: variants.length,
+            marked_down_count: marked.length,
+            returned: Math.min(marked.length, limit),
+            range_ignored:
+              'This is the catalogue as of the last sync, not a period. Any range passed does not apply.',
+            caveat:
+              'compare_at_price is the "was" price the shop chose to display. It is not evidence ' +
+              'the item ever sold at that price, so the percentage is the advertised depth, not a ' +
+              'measured one. The database holds no cost prices, so what a markdown costs in margin ' +
+              'cannot be answered.',
+          },
+        };
+      }
+
+      const orders = await ordersIn(range, 'subtotal_price,total_discounts,total_price');
+      if (orders.length === 0) return { rows: [] };
+
+      const groups = new Map([
+        ['discounted', { group: 'discounted', order_count: 0, revenue_cents: 0, discount_cents: 0, gross_cents: 0 }],
+        ['not_discounted', { group: 'not_discounted', order_count: 0, revenue_cents: 0, discount_cents: 0, gross_cents: 0 }],
+      ]);
+
+      for (const order of orders) {
+        const discountCents = Math.round(Number(order.total_discounts ?? 0) * 100);
+        const bucket = groups.get(discountCents > 0 ? 'discounted' : 'not_discounted');
+        bucket.order_count += 1;
+        bucket.revenue_cents += Math.round(Number(order.total_price ?? 0) * 100);
+        bucket.discount_cents += discountCents;
+        bucket.gross_cents += Math.round(Number(order.subtotal_price ?? 0) * 100) + discountCents;
+      }
+
+      const rows = [...groups.values()].map(
+        ({ revenue_cents, discount_cents, gross_cents, ...rest }) => ({
+          ...rest,
+          revenue: revenue_cents / 100,
+          // Returned rather than left to the agent: an average is exactly the
+          // figure that gets divided out by hand and quietly rounded wrong.
+          average_order_value: rest.order_count ? round2(revenue_cents / 100 / rest.order_count) : null,
+          discounts_given: discount_cents / 100,
+          discount_percent_of_gross: gross_cents
+            ? Math.round((discount_cents / gross_cents) * 1000) / 10
+            : null,
+        })
+      );
+
+      const discounted = groups.get('discounted');
+      return {
+        rows,
+        meta: {
+          grouped_by: by,
+          currency,
+          orders_in_range: orders.length,
+          discounted_order_count: discounted.order_count,
+          discounted_order_share_percent:
+            Math.round((discounted.order_count / orders.length) * 1000) / 10,
+          total_discounts_given: discounted.discount_cents / 100,
+          formula:
+            'discount_percent_of_gross = total_discounts / (subtotal_price + total_discounts), ' +
+            'summed across the group. Printed so the figure can be checked rather than trusted.',
+          caveat:
+            'These are the discounts Shopify recorded on the order, whatever their source — code, ' +
+            'automatic discount or manual edit; the database does not say which. A difference in ' +
+            'average order value between the two groups is not evidence the discount caused it. ' +
+            'Revenue is gross of refunds, and there are no cost prices, so what the discounting ' +
+            'cost in margin cannot be answered.',
+        },
+      };
+    },
+  },
+
+  repeat_customers: {
+    description:
+      'How orders spread across customers: how many people bought once, twice, three or more times, and how much of the revenue each group accounts for. Covers only orders that carry a customer id, and says what share that is.',
+    answers: [
+      'how many repeat customers do we have?',
+      'how much of our revenue is repeat business?',
+      'do people buy more than once?',
+    ],
+    params: { range: 'optional' },
+    async run({ range }) {
+      const orders = await ordersIn(range, 'customer_shopify_id,total_price');
+      const { currency } = reportConfig();
+      if (orders.length === 0) return { rows: [] };
+
+      const byCustomer = new Map();
+      let anonymousOrders = 0;
+      let anonymousCents = 0;
+
+      for (const order of orders) {
+        const cents = Math.round(Number(order.total_price ?? 0) * 100);
+        const id = order.customer_shopify_id;
+        // A guest checkout carries no customer id at all. It cannot be linked to
+        // any other order, not even one from the same person.
+        if (!id) {
+          anonymousOrders += 1;
+          anonymousCents += cents;
+          continue;
+        }
+        const customer = byCustomer.get(id) ?? { order_count: 0, cents: 0 };
+        customer.order_count += 1;
+        customer.cents += cents;
+        byCustomer.set(id, customer);
+      }
+
+      const identifiedOrders = orders.length - anonymousOrders;
+      const identifiedCents = [...byCustomer.values()].reduce((sum, c) => sum + c.cents, 0);
+      const coverage = Math.round((identifiedOrders / orders.length) * 1000) / 10;
+
+      const shared = {
+        currency,
+        orders_in_range: orders.length,
+        orders_with_customer_id: identifiedOrders,
+        orders_without_customer_id: anonymousOrders,
+        identified_order_share_percent: coverage,
+        revenue_without_customer_id: anonymousCents / 100,
+      };
+
+      if (identifiedOrders === 0) {
+        return {
+          rows: [],
+          meta: {
+            ...shared,
+            empty_note:
+              `None of the ${orders.length} order(s) in this range carries a customer id, so repeat ` +
+              'business cannot be measured at all. This is missing data, not a finding: it does ' +
+              'NOT mean nobody bought twice. Say the data cannot answer it.',
+            caveat:
+              'Shopify only attaches a customer id when the buyer is identified at checkout. ' +
+              'Nothing else in the database links two orders to one person — no name, no email.',
+          },
+        };
+      }
+
+      const BANDS = [
+        { orders_per_customer: '1 order', min: 1, max: 1 },
+        { orders_per_customer: '2 orders', min: 2, max: 2 },
+        { orders_per_customer: '3+ orders', min: 3, max: Infinity },
+      ];
+      const bands = BANDS.map((band) => ({ ...band, customer_count: 0, order_count: 0, cents: 0 }));
+
+      for (const customer of byCustomer.values()) {
+        const band = bands.find((b) => customer.order_count >= b.min && customer.order_count <= b.max);
+        band.customer_count += 1;
+        band.order_count += customer.order_count;
+        band.cents += customer.cents;
+      }
+
+      const repeatCustomers = bands
+        .filter((b) => b.min >= 2)
+        .reduce((sum, b) => sum + b.customer_count, 0);
+
+      return {
+        rows: bands.map(({ min, max, cents, ...rest }) => ({
+          ...rest,
+          revenue: cents / 100,
+          share_of_identified_orders_percent:
+            Math.round((rest.order_count / identifiedOrders) * 1000) / 10,
+          share_of_identified_revenue_percent: identifiedCents
+            ? Math.round((cents / identifiedCents) * 1000) / 10
+            : null,
+        })),
+        meta: {
+          ...shared,
+          identified_customer_count: byCustomer.size,
+          repeat_customer_count: repeatCustomers,
+          revenue_with_customer_id: identifiedCents / 100,
+          caveat:
+            `Every figure in the rows describes only the ${identifiedOrders} order(s) that carry a ` +
+            `customer id — ${coverage}% of the range. Orders without one cannot be linked to ` +
+            'anyone, so repeat buying is UNDERSTATED by an unknown amount and the shares are ' +
+            'shares of the identified subset, not of the store. Repeats are also only counted ' +
+            'inside this range and inside what has been synced: a customer whose first order ' +
+            'falls outside either looks like a first-time buyer. The database holds an opaque ' +
+            'customer id and nothing else — no name, no email, no way to contact anyone.',
         },
       };
     },
@@ -972,9 +1311,14 @@ export async function runQuery(name, opts = {}) {
     ...(rows.length === 0
       ? {
           empty: true,
+          // The default reading of an empty result is "there is genuinely none".
+          // A query may override it when that reading would be a lie: for
+          // repeat_customers with no customer ids, the answer really is unknown,
+          // and telling the agent otherwise would manufacture a finding.
           note:
+            meta?.empty_note ??
             'The database returned no rows for this query. That means there is no matching data — ' +
-            'it does not mean the number is unknown, and it must not be filled in with an estimate.',
+              'it does not mean the number is unknown, and it must not be filled in with an estimate.',
         }
       : {}),
   };

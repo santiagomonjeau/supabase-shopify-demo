@@ -141,6 +141,119 @@ test('line items reconcile with their order subtotal', async () => {
   }
 });
 
+test('inventory_cover counts the same units the line items hold', async () => {
+  const range = resolveRange('last_30_days', timezone);
+  const orders = inRange(await rawReportableOrders(), range);
+  const ids = new Set(orders.map((o) => o.shopify_id));
+
+  const { data: items } = await readClient()
+    .from('order_line_items')
+    .select('order_shopify_id,variant_shopify_id,quantity,deleted_at');
+
+  // Independent aggregation: units per variant, straight from the raw rows.
+  const expected = new Map();
+  for (const item of items) {
+    if (item.deleted_at !== null || !ids.has(item.order_shopify_id) || !item.variant_shopify_id) continue;
+    expected.set(item.variant_shopify_id, (expected.get(item.variant_shopify_id) ?? 0) + item.quantity);
+  }
+
+  const result = await runQuery('inventory_cover', { range: 'last_30_days', limit: 1000 });
+  const total = result.rows.reduce((s, r) => s + r.units_sold, 0);
+  const expectedTotal = [...expected.values()].filter((units) => units > 0).reduce((s, u) => s + u, 0);
+
+  // Variants sold and then removed from the catalogue have no stock to measure
+  // cover against, so they are counted in meta rather than in the rows. Only
+  // when there are none must the two totals agree exactly.
+  assert.ok(total <= expectedTotal, 'rows can never claim more units than the line items hold');
+  if (result.meta.variants_sold_then_removed === 0) {
+    assert.equal(total, expectedTotal, 'with nothing removed, every sold unit must appear');
+  }
+  assert.equal(result.meta.variants_sold_in_range, [...expected.values()].filter((u) => u > 0).length -
+    result.meta.variants_sold_then_removed, 'the variant count must reconcile with the raw rows');
+});
+
+test('days_of_cover is stock divided by the unrounded rate, not the displayed one', async () => {
+  const result = await runQuery('inventory_cover', { range: 'last_30_days', limit: 1000 });
+  const days = result.meta.range_days;
+
+  for (const row of result.rows) {
+    const rate = row.units_sold / days;
+    assert.equal(
+      row.days_of_cover,
+      Math.round((row.units_on_hand / rate) * 10) / 10,
+      `${row.product_title}: days_of_cover must come from the unrounded rate`
+    );
+  }
+});
+
+test('inventory_cover refuses all_time rather than dividing by 56 years', async () => {
+  await assert.rejects(() => runQuery('inventory_cover', { range: 'all_time' }), /not a rate anyone means/);
+});
+
+test('discounting splits every order into exactly one group', async () => {
+  const orders = await rawReportableOrders();
+  const result = await runQuery('discounting', { range: 'all_time' });
+
+  const grouped = result.rows.reduce((s, r) => s + r.order_count, 0);
+  assert.equal(grouped, orders.length, 'the two groups must account for every reportable order');
+  assert.equal(result.meta.orders_in_range, orders.length);
+
+  const { data: raw } = await readClient().from('reportable_orders').select('total_discounts');
+  const expectedCents = raw.reduce((s, o) => s + Math.round(Number(o.total_discounts ?? 0) * 100), 0);
+  assert.equal(
+    Math.round(result.meta.total_discounts_given * 100),
+    expectedCents,
+    'discounts given must match an independent sum'
+  );
+});
+
+test('discounting --by=catalog only reports genuine markdowns', async () => {
+  const result = await runQuery('discounting', { by: 'catalog' });
+  for (const row of result.rows) {
+    assert.ok(row.compare_at_price > row.price, `${row.product_title}: compare-at must exceed price`);
+    assert.equal(row.discount, Math.round((row.compare_at_price - row.price) * 100) / 100);
+  }
+});
+
+test('repeat_customers accounts for every order, identified or not', async () => {
+  const orders = await rawReportableOrders();
+  const result = await runQuery('repeat_customers', {});
+  const { meta } = result;
+
+  assert.equal(meta.orders_in_range, orders.length);
+  assert.equal(
+    meta.orders_with_customer_id + meta.orders_without_customer_id,
+    orders.length,
+    'an order either carries a customer id or it does not'
+  );
+
+  if (meta.orders_with_customer_id === 0) {
+    assert.equal(result.row_count, 0);
+    assert.match(result.note, /missing data, not a finding/, 'zero coverage must not read as zero repeats');
+    return;
+  }
+
+  // Bands must partition the identified orders and the identified customers.
+  const bandOrders = result.rows.reduce((s, r) => s + r.order_count, 0);
+  const bandCustomers = result.rows.reduce((s, r) => s + r.customer_count, 0);
+  assert.equal(bandOrders, meta.orders_with_customer_id, 'bands must cover every identified order');
+  assert.equal(bandCustomers, meta.identified_customer_count, 'every identified customer lands in one band');
+
+  const repeats = result.rows
+    .filter((r) => r.orders_per_customer !== '1 order')
+    .reduce((s, r) => s + r.customer_count, 0);
+  assert.equal(repeats, meta.repeat_customer_count);
+});
+
+test('repeat_customers never returns anything that identifies a person', async () => {
+  // The minimal-PII decision, enforced rather than asserted: no field of the
+  // output may carry a customer id, let alone a name or an email.
+  const result = await runQuery('repeat_customers', {});
+  const serialised = JSON.stringify(result);
+  assert.ok(!serialised.includes('gid://shopify/Customer'), 'no customer id may reach the output');
+  assert.ok(!/@[a-z0-9-]+\.[a-z]{2,}/i.test(serialised), 'no email-shaped string may reach the output');
+});
+
 test('an empty result is explicitly flagged, never silently zero-length', async () => {
   // 1970 predates any store data, so this is reliably empty.
   const result = await runQuery('orders_list', { from: '1970-01-01', to: '1970-01-02' });

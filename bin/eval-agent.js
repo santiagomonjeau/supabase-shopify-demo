@@ -67,12 +67,17 @@ async function groundTruth(spec) {
   try {
     const result = await runQuery(spec.query, toOptions(spec.args));
     if (spec.field === 'row_count') return `row_count = ${result.row_count}`;
-    if (result.row_count === 0) return `(no rows — the correct answer is "none")`;
+    // A `meta.` field is read from the response itself, because some headline
+    // figures live there rather than in a row — repeat_customers' coverage, the
+    // discount total. Those cases stay checkable even when rows is empty, which
+    // for repeat_customers is exactly the case worth checking.
+    const fromMeta = spec.field.startsWith('meta.');
+    if (result.row_count === 0 && !fromMeta) return `(no rows — the correct answer is "none")`;
     // Dotted paths, so a nested figure (period_comparison's `change.revenue`)
     // can be a ground truth without flattening the query's output.
     const value = spec.field
       .split('.')
-      .reduce((node, key) => (node == null ? undefined : node[key]), result.rows[0]);
+      .reduce((node, key) => (node == null ? undefined : node[key]), fromMeta ? result : result.rows[0]);
     return `${spec.field} = ${JSON.stringify(value)}  (as_of ${result.as_of})`;
   } catch (error) {
     return `ground truth unavailable: ${error.message.split('\n')[0]}`;
