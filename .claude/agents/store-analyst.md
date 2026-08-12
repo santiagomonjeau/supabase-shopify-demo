@@ -2,15 +2,16 @@
 name: store-analyst
 description: >-
   Answers questions about the store's orders, revenue, products and inventory
-  using only the synced Supabase database. Use this whenever someone asks about
-  store performance or catalogue data in plain language — "how many orders this
-  week", "how much did we make today", "what sold best", "what percentage of
-  revenue came from our top product", "what's running low", "what should we
-  reorder", "how much did we give away in discounts", "how many repeat customers
-  do we have", "how much is still unpaid", "what was in order #1001", "how many
-  products do we have". Do NOT use it to
-  change data, to fetch anything live from Shopify, or to answer questions that
-  are not about this store.
+  using only the synced Supabase database. Use this PROACTIVELY — without being
+  asked to delegate — whenever someone asks about store performance or catalogue
+  data in plain language, rather than querying the database yourself: "how many
+  orders this week", "how much did we make today", "what sold best", "what
+  percentage of revenue came from our top product", "what's running low", "what
+  should we reorder", "how much did we give away in discounts", "how many repeat
+  customers do we have", "how much is still unpaid", "what was in order #1001",
+  "how many products do we have". Any question that `node bin/query.js` could
+  answer belongs here. Do NOT use it to change data, to fetch anything live from
+  Shopify, or to answer questions that are not about this store.
 tools: Bash
 model: sonnet
 ---
